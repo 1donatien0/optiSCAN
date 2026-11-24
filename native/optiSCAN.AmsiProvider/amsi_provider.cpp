@@ -31,9 +31,12 @@ namespace
     constexpr wchar_t kClsidString[] = L"{A8F4E2B1-9C3D-4E5F-8A7B-1C2D3E4F5A6B}";
     constexpr wchar_t kDisplayName[] = L"optiSCAN";
 
-    // Plafond du contenu transmis : le cadrage JSON du tube est limité à 1 Mo, le base64
-    // ajoute un tiers. Au-delà, seul le début est analysé (les scripts sont en général courts).
-    constexpr ULONG kMaxContentBytes = 512 * 1024;
+    // Taille d'un bloc envoyé au service. Le cadrage JSON du tube est limité à 1 Mo et le
+    // base64 ajoute un tiers : 512 Kio bruts restent sous cette limite. Le flux entier est
+    // parcouru par blocs, avec un recouvrement pour qu'un motif à cheval sur la frontière
+    // soit vu dans au moins un bloc.
+    constexpr ULONG kChunkBytes = 512 * 1024;
+    constexpr ULONG kChunkOverlap = 64 * 1024;
 
     HMODULE g_module = nullptr;
     LONG g_objects = 0;
@@ -147,31 +150,47 @@ public:
                 || written != sizeof(size) || size == 0)
                 return S_OK;
 
-            const ULONG toRead = size > kMaxContentBytes ? kMaxContentBytes : static_cast<ULONG>(size);
-            std::vector<BYTE> data(toRead);
-            ULONG read = 0;
-            if (FAILED(stream->Read(0, toRead, data.data(), &read)) || read == 0)
-                return S_OK;
-
-            const std::string b64 = EncodeBase64(data.data(), read);
-            if (b64.empty())
-                return S_OK;
-
             const std::wstring appName = ReadStringAttribute(stream, AMSI_ATTRIBUTE_APP_NAME);
-            std::string request;
-            request.reserve(b64.size() + 128);
-            request += R"({"proto":)";
-            request += optiscan::ids::kProtocolVersionJson;
-            request += R"(,"op":"scan_buffer","buffer_b64":")";
-            request += b64;
-            request += R"(","content_name":")";
-            request += ContentNameFor(appName);
-            request += R"("})";
+            ULONGLONG offset = 0;
+            while (offset < size)
+            {
+                const ULONGLONG remaining = size - offset;
+                const ULONG toRead = remaining > kChunkBytes ? kChunkBytes : static_cast<ULONG>(remaining);
+                std::vector<BYTE> data(toRead);
+                ULONG read = 0;
+                // Une lecture impossible est une panne : fail-open, le contenu n'est pas bloqué.
+                if (FAILED(stream->Read(offset, toRead, data.data(), &read)) || read == 0)
+                    return S_OK;
 
-            std::string response;
-            if (optiscan::ipc::ScanBufferViaPipe(optiscan::ids::kProtectionPipePath, request, response)
-                && IsThreatResponse(response))
-                *result = AMSI_RESULT_DETECTED;
+                const std::string b64 = EncodeBase64(data.data(), read);
+                if (b64.empty())
+                    return S_OK;
+
+                std::string request;
+                request.reserve(b64.size() + 128);
+                request += R"({"proto":)";
+                request += optiscan::ids::kProtocolVersionJson;
+                request += R"(,"op":"scan_buffer","buffer_b64":")";
+                request += b64;
+                request += R"(","content_name":")";
+                request += ContentNameFor(appName);
+                request += R"("})";
+
+                std::string response;
+                if (optiscan::ipc::ScanBufferViaPipe(optiscan::ids::kProtectionPipePath, request, response)
+                    && IsThreatResponse(response))
+                {
+                    *result = AMSI_RESULT_DETECTED;
+                    return S_OK;
+                }
+
+                if (offset + read >= size)
+                    break;
+
+                // Recouvre le bloc suivant. Le pas reste strictement positif.
+                const ULONG step = read > kChunkOverlap ? read - kChunkOverlap : read;
+                offset += step;
+            }
         }
         catch (...)
         {

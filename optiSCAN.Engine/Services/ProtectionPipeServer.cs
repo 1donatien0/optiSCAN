@@ -20,8 +20,8 @@ public sealed class ProtectionPipeServer : IDisposable
     internal const int MaxScanBufferBase64Length = ProtectionPipeJsonFraming.DefaultMaxBytes;
 
     /// <summary>
-    /// Contenu brut maximal d'un <c>scan_buffer</c> : le fournisseur AMSI n'envoie que les
-    /// 512 premiers Kio. 640 Kio en base64 restent sous le cadrage JSON de 1 Mo.
+    /// Contenu brut maximal d'un seul <c>scan_buffer</c>. Le fournisseur AMSI découpe le flux
+    /// en blocs de 512 Kio ; 640 Kio en base64 restent sous le cadrage JSON de 1 Mo.
     /// </summary>
     internal const int MaxScanBufferBytes = 640 * 1024;
 
