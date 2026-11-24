@@ -75,10 +75,29 @@ namespace optiSCAN.Services
         {
             _persistNewKey = persistNewKey;
             _prefs = preferences ?? new DefaultUserPreferencesAccessor();
-            _quarantineDir = quarantineDir ?? DefaultDirectory();
 
-            _manifestPath = Path.Combine(_quarantineDir, "manifest.json");
-            _keyPath = Path.Combine(_quarantineDir, ".key");
+            string dir;
+            try
+            {
+                dir = quarantineDir ?? DefaultDirectory();
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                // Le dossier du service peut échouer avant même la clé. L'hôte continue.
+                AppLogger.Error("QuarantineManager", "Quarantaine indisponible : dossier non préparé", ex);
+                var fallback = quarantineDir ?? Path.Combine(Path.GetTempPath(), "optiSCAN-quarantine-unavailable");
+                _quarantineDir = fallback;
+                _manifestPath = Path.Combine(fallback, "manifest.json");
+                _keyPath = Path.Combine(fallback, ".key");
+                _masterKey = Array.Empty<byte>();
+                _doc = new QuarantineDocument();
+                IsAvailable = false;
+                return;
+            }
+
+            _quarantineDir = dir;
+            _manifestPath = Path.Combine(dir, "manifest.json");
+            _keyPath = Path.Combine(dir, ".key");
 
             try
             {
@@ -88,7 +107,7 @@ namespace optiSCAN.Services
             catch (Exception ex) when (!ex.IsFatal())
             {
                 // Une clé non enregistrée ne doit chiffrer aucun fichier : il serait perdu au
-                // prochain démarrage. Rien n'est mis en quarantaine tant que la clé n'est pas sûre.
+                // prochain démarrage. L'hôte de protection continue sans quarantaine.
                 AppLogger.Error("QuarantineManager", "Quarantaine indisponible : clé maîtresse non enregistrée", ex);
                 _masterKey = Array.Empty<byte>();
                 _doc = new QuarantineDocument();
@@ -96,7 +115,17 @@ namespace optiSCAN.Services
                 return;
             }
 
-            _doc = LoadManifest();
+            try
+            {
+                _doc = LoadManifest();
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                // Le manifeste est refusé, mais la clé est bonne : la quarantaine reste ouverte
+                // pour les nouvelles opérations, sans charger une liste non fiable.
+                AppLogger.Error("QuarantineManager", "Manifeste de quarantaine non chargé", ex);
+                _doc = new QuarantineDocument();
+            }
             if (_resignLegacyManifest)
             {
                 lock (_lock)
