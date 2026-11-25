@@ -42,7 +42,19 @@ namespace optiSCAN.Services
             var activity = _services.GetRequiredService<ActivityLogService>();
             Logger.BindActivityLog(activity);
             Quarantine.BindActivityLog(activity);
-            activity.EnsureMigrated(Quarantine);
+            if (!Quarantine.IsAvailable)
+            {
+                AppLogger.Error("ProtectionHostContainer",
+                    "Protection active, quarantaine indisponible : la clé n'a pas été enregistrée");
+            }
+            else
+            {
+                try { activity.EnsureMigrated(Quarantine); }
+                catch (Exception ex) when (!ex.IsFatal())
+                {
+                    AppLogger.Error("ProtectionHostContainer", "Migration du journal ignorée", ex);
+                }
+            }
 
             var yara = Yara;
             _ = Task.Run(async () =>
@@ -102,6 +114,15 @@ namespace optiSCAN.Services
         {
             var prefs = UserPreferencesAccessor.Current;
             SignatureUpdatePolicy.ApplyAutoUpdateTimers(FreshclamUpdater, RulesUpdater, prefs.SignatureAutoUpdateEnabled, UserPreferencesAccessor);
+
+            if (!Quarantine.IsAvailable)
+            {
+                // La politique peut demander la quarantaine automatique : sans clé, elle ne
+                // doit pas être présentée comme active. Le réglage enregistré n'est pas modifié.
+                ExclusionSettingsAccessor.Current.AutoQuarantineEnabled = false;
+                AppLogger.Warn("ProtectionHostContainer",
+                    "Quarantaine automatique coupée pour cette session : quarantaine indisponible");
+            }
 
             if (ExclusionSettingsAccessor.Current.RealTimeEnabled)
             {
