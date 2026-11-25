@@ -85,6 +85,8 @@ public sealed class ServiceDetectionWatcher : IDisposable
             }
 
             UpdateServiceRealTimeHealth(response.RealTimeDegradedFolders);
+            if (response.QuarantineAvailable is bool quarantineAvailable)
+                UpdateServiceQuarantineAvailability(quarantineAvailable);
 
             var items = (response.Detections ?? new List<ServiceDetectionItem>())
                 .Where(d => d.Sequence > since)
@@ -148,7 +150,33 @@ public sealed class ServiceDetectionWatcher : IDisposable
             _notifications.ShowRealTimeDegraded(value);
     }
 
-    internal static void ResetServiceHealthForTests() => Volatile.Write(ref _serviceRealTimeDegraded, -1);
+    internal static void ResetServiceHealthForTests()
+    {
+        Volatile.Write(ref _serviceRealTimeDegraded, -1);
+        Volatile.Write(ref _serviceQuarantineAvailable, -1);
+    }
+
+    // -1 inconnu, 0 indisponible, 1 disponible.
+    private static int _serviceQuarantineAvailable = -1;
+
+    /// <summary>Null tant que le service n'a pas dit si sa quarantaine a une clé.</summary>
+    public static bool? ServiceQuarantineAvailable => Volatile.Read(ref _serviceQuarantineAvailable) switch
+    {
+        < 0 => null,
+        0 => false,
+        _ => true,
+    };
+
+    private void UpdateServiceQuarantineAvailability(bool available)
+    {
+        var value = available ? 1 : 0;
+        var previous = Interlocked.Exchange(ref _serviceQuarantineAvailable, value);
+        if (previous == value)
+            return;
+        if (!available)
+            AppLogger.Warn("ServiceDetectionWatcher", "Quarantaine du service indisponible");
+        _uiEvents?.RequestProtectionStateRefresh();
+    }
 
     internal static ThreatInfo ToThreat(ServiceDetectionItem item) => new()
     {

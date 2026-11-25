@@ -441,6 +441,7 @@ public sealed class ProtectionPipeServer : IDisposable
                     Detections = items,
                     LatestSequence = log.LatestSequence,
                     RealTimeDegradedFolders = degraded,
+                    QuarantineAvailable = _quarantineAdmin?.IsAvailable,
                 };
             }
 
