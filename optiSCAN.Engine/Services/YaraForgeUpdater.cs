@@ -36,6 +36,7 @@ namespace optiSCAN.Services
         private System.Threading.Timer? _autoTimer;
         private CancellationTokenSource? _currentCts;
         private readonly object _ctsLock = new();
+        private readonly SemaphoreSlim _updateGate = new(1, 1);
 
         private static readonly HttpClient _http;
 
@@ -184,7 +185,7 @@ namespace optiSCAN.Services
             IProgress<string>? progress = null,
             CancellationToken ct = default)
         {
-            if (IsUpdating)
+            if (!_updateGate.Wait(0))
                 return new RulesUpdateResult
                 {
                     Success = false,
@@ -309,6 +310,14 @@ namespace optiSCAN.Services
                     () => InstallYarPackageFromZipBytes(zipBytes, rulesDir, compiledPath, token),
                     token).ConfigureAwait(false);
 
+                if (installed < 0)
+                {
+                    result.Success = false;
+                    result.Message = LocalizationService.GetString("YaraForge_IntegrityError");
+                    AppLogger.Warn("YaraForgeUpdater", "Installation incomplète : la version n'est pas enregistrée");
+                    return result;
+                }
+
                 // ── 5. Résultat ───────────────────────────────────────────────
                 LastVersion = tagName;
                 LastUpdateTime = DateTime.Now;
@@ -342,12 +351,18 @@ namespace optiSCAN.Services
                 }
                 internalCts.Dispose();
                 IsUpdating = false;
+                _updateGate.Release();
                 result.FinishedAt = DateTime.Now;
                 UpdateCompleted?.Invoke(this, result);
             }
 
             return result;
         }
+
+        /// <summary>Réserve le créneau de mise à jour pour un test d'appels simultanés.</summary>
+        internal bool TryHoldUpdateGateForTests() => _updateGate.Wait(0);
+
+        internal void ReleaseUpdateGateForTests() => _updateGate.Release();
 
         /// <summary>
         /// Extraction synchrone du ZIP — doit tourner sur un thread pool (<see cref="Task.Run"/>)
@@ -365,26 +380,15 @@ namespace optiSCAN.Services
                 Path.GetDirectoryName(Path.GetFullPath(rulesDirectory).TrimEnd(Path.DirectorySeparatorChar)) ?? rulesDirectory,
                 "rules.staging-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(staging);
-            int installed = 0;
+            int installed;
             try
             {
                 using (var ms = new MemoryStream(zipBytes, writable: false))
                 using (var archive = new ZipArchive(ms, ZipArchiveMode.Read))
                     YaraForgePackageIntegrity.ExtractRules(archive, staging, ct);
 
-                foreach (var file in Directory.EnumerateFiles(staging, "*.yar"))
-                {
-                    var dest = Path.Combine(rulesDirectory, Path.GetFileName(file));
-                    try
-                    {
-                        File.Move(file, dest, overwrite: true);
-                        installed++;
-                    }
-                    catch (Exception ex) when (!ex.IsFatal())
-                    {
-                        AppLogger.Warn("YaraForgeUpdater", $"Installation ignorée : {Path.GetFileName(file)}", ex);
-                    }
-                }
+                if (!TryPublishStagedRules(staging, rulesDirectory, out installed))
+                    return -1;
             }
             finally
             {
@@ -403,6 +407,53 @@ namespace optiSCAN.Services
             }
 
             return installed;
+        }
+
+        /// <summary>
+        /// Copie d'abord chaque règle à côté de sa destination. Le remplacement n'a lieu
+        /// que si toutes les copies ont réussi ; sinon les fichiers en place restent et
+        /// l'appelant ne doit pas enregistrer la version.
+        /// </summary>
+        internal static bool TryPublishStagedRules(string stagingDirectory, string rulesDirectory, out int installed)
+        {
+            installed = 0;
+            var files = Directory.EnumerateFiles(stagingDirectory, "*.yar").ToArray();
+            if (files.Length == 0)
+                return true;
+
+            Directory.CreateDirectory(rulesDirectory);
+            var pending = new List<string>(files.Length);
+            try
+            {
+                foreach (var file in files)
+                {
+                    var dest = Path.Combine(rulesDirectory, Path.GetFileName(file));
+                    var temporary = dest + ".optiscan-new";
+                    File.Copy(file, temporary, overwrite: true);
+                    pending.Add(temporary);
+                }
+
+                foreach (var temporary in pending)
+                {
+                    var dest = temporary[..^".optiscan-new".Length];
+                    File.Move(temporary, dest, overwrite: true);
+                }
+
+                installed = files.Length;
+                pending.Clear();
+                return true;
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                AppLogger.Warn("YaraForgeUpdater", "Publication des règles incomplète", ex);
+                foreach (var temporary in pending)
+                {
+                    try { if (File.Exists(temporary)) File.Delete(temporary); }
+                    catch (Exception ignored) when (!ignored.IsFatal()) { /* le fichier temporaire reste */ }
+                }
+                installed = 0;
+                return false;
+            }
         }
 
         // ── Helpers ───────────────────────────────────────────────────────────────
