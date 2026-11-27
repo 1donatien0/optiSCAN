@@ -45,10 +45,12 @@ public static class DefenderCoexistenceService
         prefs.DefenderComplementModeEnabled = true;
         prefs.UsePlatformProtectionService = false;
         prefs.ProcessMonitorEnabled = false;
-        prefs.Save();
+        if (!prefs.Save())
+            AppLogger.Warn("DefenderCoexistence", "Préférences de coexistence non enregistrées");
 
         exclusions.Current.RealTimeEnabled = false;
-        exclusions.Current.Save();
+        if (!exclusions.Current.Save())
+            AppLogger.Warn("DefenderCoexistence", "Exclusions de coexistence non enregistrées");
 
         applyPlatformProtection?.Invoke(false);
         applyProcessMonitor?.Invoke(false);
@@ -67,10 +69,12 @@ public static class DefenderCoexistenceService
         prefs.DefenderComplementModeEnabled = false;
         prefs.UsePlatformProtectionService = false;
         prefs.ProcessMonitorEnabled = true;
-        prefs.Save();
+        if (!prefs.Save())
+            AppLogger.Warn("DefenderCoexistence", "Préférences de protection complète non enregistrées");
 
         exclusions.Current.RealTimeEnabled = true;
-        exclusions.Current.Save();
+        if (!exclusions.Current.Save())
+            AppLogger.Warn("DefenderCoexistence", "Exclusions de protection complète non enregistrées");
 
         applyPlatformProtection?.Invoke(false);
         applyProcessMonitor?.Invoke(true);
@@ -82,7 +86,8 @@ public static class DefenderCoexistenceService
         var prefs = preferences.Current;
         prefs.DefenderCoexistenceConfigured = true;
         prefs.FirstLaunchDefenderPending = false;
-        prefs.Save();
+        if (!prefs.Save())
+            AppLogger.Warn("DefenderCoexistence", "Marque de configuration non enregistrée");
     }
 
     /// <summary>RTP local désactivé tant que le premier lancement Defender n'est pas finalisé.</summary>
