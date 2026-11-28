@@ -13,6 +13,10 @@ namespace optiSCAN.Services;
 /// Le digest GitHub doit aussi correspondre à cette liste locale ; plafonds de téléchargement et
 /// de décompression, extraction confinée au dossier de règles via un dossier temporaire.
 /// Une nouvelle release nécessite une mise à jour optiSCAN qui approuve explicitement son empreinte.
+/// L'étiquette épinglée est une date (aaaammjj). optiSCAN ne suit pas les publications hebdomadaires
+/// de YARA-Forge : tant que cette empreinte n'est pas remplacée dans le code, seule cette publication
+/// est installée, et une publication plus récente est refusée. Le renouvellement change ensemble
+/// l'étiquette, la taille et le SHA-256.
 /// </para>
 /// </summary>
 internal static class YaraForgePackageIntegrity
