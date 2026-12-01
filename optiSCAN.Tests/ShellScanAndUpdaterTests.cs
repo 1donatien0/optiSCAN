@@ -152,6 +152,60 @@ public sealed class YaraForgeUpdaterTests : IDisposable
     }
 
     [Fact]
+    public void Partial_publish_keeps_existing_rules_and_drops_temporary_files()
+    {
+        var staging = Path.Combine(_rulesDir, "staging");
+        var rules = Path.Combine(_rulesDir, "rules");
+        Directory.CreateDirectory(staging);
+        Directory.CreateDirectory(Path.Combine(rules, "kept.yar"));
+        File.WriteAllText(Path.Combine(staging, "kept.yar"), "rule kept { condition: true }");
+        File.WriteAllText(Path.Combine(rules, "already.yar"), "rule old { condition: true }");
+
+        var published = YaraForgeUpdater.TryPublishStagedRules(staging, rules, out var installed);
+
+        Assert.False(published);
+        Assert.Equal(0, installed);
+        Assert.Equal("rule old { condition: true }", File.ReadAllText(Path.Combine(rules, "already.yar")));
+        Assert.False(File.Exists(Path.Combine(rules, "kept.yar.optiscan-new")));
+    }
+
+    [Fact]
+    public void Publish_replaces_rules_only_when_every_file_is_copied()
+    {
+        var staging = Path.Combine(_rulesDir, "staging-ok");
+        var rules = Path.Combine(_rulesDir, "rules-ok");
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(staging, "one.yar"), "rule one { condition: true }");
+        File.WriteAllText(Path.Combine(staging, "two.yar"), "rule two { condition: true }");
+
+        var published = YaraForgeUpdater.TryPublishStagedRules(staging, rules, out var installed);
+
+        Assert.True(published);
+        Assert.Equal(2, installed);
+        Assert.Equal("rule one { condition: true }", File.ReadAllText(Path.Combine(rules, "one.yar")));
+        Assert.Equal("rule two { condition: true }", File.ReadAllText(Path.Combine(rules, "two.yar")));
+    }
+
+    [Fact]
+    public async Task A_second_rules_update_is_rejected_while_the_gate_is_held()
+    {
+        LocalizationService.ApplyCulture("fr-FR");
+        var updater = new YaraForgeUpdater(_rulesDir);
+        Assert.True(updater.TryHoldUpdateGateForTests());
+        try
+        {
+            var result = await updater.UpdateAsync();
+            Assert.False(result.Success);
+            Assert.Equal(LocalizationService.GetString("YaraForge_AlreadyRunning"), result.Message);
+            updater.CancelUpdate();
+        }
+        finally
+        {
+            updater.ReleaseUpdateGateForTests();
+        }
+    }
+
+    [Fact]
     public void EnableAutoUpdate_toggles_timer_state()
     {
         var updater = new YaraForgeUpdater(_rulesDir);
@@ -159,6 +213,37 @@ public sealed class YaraForgeUpdaterTests : IDisposable
         Assert.True(updater.IsAutoUpdateEnabled);
         updater.DisableAutoUpdate();
         Assert.False(updater.IsAutoUpdateEnabled);
+    }
+}
+
+public sealed class FreshclamUpdateGateTests
+{
+    [Fact]
+    public async Task A_second_freshclam_update_is_rejected_while_the_gate_is_held()
+    {
+        LocalizationService.ApplyCulture("fr-FR");
+        var dir = Path.Combine(Path.GetTempPath(), "optiscan_freshclam_gate_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var updater = new FreshclamUpdater(dir);
+            Assert.True(updater.TryHoldUpdateGateForTests());
+            try
+            {
+                var result = await updater.UpdateAsync();
+                Assert.False(result.Success);
+                Assert.Equal(LocalizationService.GetString("Freshclam_AlreadyUpdating"), result.Message);
+                updater.CancelUpdate();
+            }
+            finally
+            {
+                updater.ReleaseUpdateGateForTests();
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 }
 

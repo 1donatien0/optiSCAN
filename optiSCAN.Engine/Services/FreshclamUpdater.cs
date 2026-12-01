@@ -43,6 +43,7 @@ namespace optiSCAN.Services
         private System.Threading.Timer? _autoUpdateTimer;
         private CancellationTokenSource? _currentCts;
         private readonly object _ctsLock = new();
+        private readonly SemaphoreSlim _updateGate = new(1, 1);
 
         // ── Événements et état ────────────────────────────────────────────────────
 
@@ -130,7 +131,7 @@ namespace optiSCAN.Services
         /// </summary>
         public async Task<UpdateResult> UpdateAsync(CancellationToken ct = default)
         {
-            if (IsUpdating)
+            if (!_updateGate.Wait(0))
                 return new UpdateResult { Success = false, Message = LocalizationService.GetString("Freshclam_AlreadyUpdating") };
 
             IsUpdating = true;
@@ -298,11 +299,17 @@ namespace optiSCAN.Services
                 }
                 internalCts.Dispose();
                 IsUpdating = false;
+                _updateGate.Release();
                 UpdateCompleted?.Invoke(this, result);
             }
 
             return result;
         }
+
+        /// <summary>Réserve le créneau de mise à jour pour un test d'appels simultanés.</summary>
+        internal bool TryHoldUpdateGateForTests() => _updateGate.Wait(0);
+
+        internal void ReleaseUpdateGateForTests() => _updateGate.Release();
 
         // ── Version locale ─────────────────────────────────────────────────────────
 

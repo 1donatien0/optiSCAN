@@ -120,16 +120,25 @@ internal sealed class ServiceQuarantineAdmin
 
     public ServiceQuarantineAdmin(QuarantineManager quarantine) => _quarantine = quarantine;
 
-    public ProtectionPipeResponse Summary() => new()
+    public bool IsAvailable => _quarantine.IsAvailable;
+
+    public ProtectionPipeResponse Summary()
     {
-        Ok = true,
-        Count = _quarantine.Count,
-        TotalBytes = _quarantine.TotalSize,
-        RetentionDays = ServiceQuarantineStore.RetentionDays,
-    };
+        if (!_quarantine.IsAvailable)
+            return ProtectionPipeResponse.Error("Quarantaine du service indisponible");
+        return new()
+        {
+            Ok = true,
+            Count = _quarantine.Count,
+            TotalBytes = _quarantine.TotalSize,
+            RetentionDays = ServiceQuarantineStore.RetentionDays,
+        };
+    }
 
     public ProtectionPipeResponse List()
     {
+        if (!_quarantine.IsAvailable)
+            return ProtectionPipeResponse.Error("Quarantaine du service indisponible");
         var items = _quarantine.GetNewestEntries(MaxListedEntries)
             .Select(e => new ServiceQuarantineItem
             {

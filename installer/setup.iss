@@ -471,16 +471,20 @@ begin
   // Marqueurs machine (nettoyage des exclusions 3.0.0, essais historique Defender).
   if RegKeyExists(HKLM, 'SOFTWARE\optiSCAN') then
     RegDeleteKeyIncludingSubkeys(HKLM, 'SOFTWARE\optiSCAN');
+end;
 
-  // Données machine, dont la quarantaine du service (ProgramData\optiSCAN\Quarantine) :
-  // sa clé est protégée au nom de SYSTEM, elle n'est plus lisible une fois le service retiré.
+procedure RemoveOptiScanStoredData();
+begin
+  // Données machine, dont la quarantaine du service. Appelé seulement si l'utilisateur
+  // a confirmé la suppression, après le retrait du service.
   if DirExists(ExpandConstant('{commonappdata}\optiSCAN')) then
     DelTree(ExpandConstant('{commonappdata}\optiSCAN'), True, True, True);
-
-  // Données du service dans le profil SYSTEM : journaux, réglages, et quarantaine des
-  // versions 3.0.x si aucun démarrage du service ne l'a déplacée vers ProgramData.
   if DirExists(ExpandConstant('{sys}\config\systemprofile\AppData\Local\optiSCAN')) then
     DelTree(ExpandConstant('{sys}\config\systemprofile\AppData\Local\optiSCAN'), True, True, True);
+  if DirExists(ExpandConstant('{localappdata}\optiSCAN')) then
+    DelTree(ExpandConstant('{localappdata}\optiSCAN'), True, True, True);
+  if DirExists(ExpandConstant('{userappdata}\optiSCAN')) then
+    DelTree(ExpandConstant('{userappdata}\optiSCAN'), True, True, True);
 end;
 
 function InitializeUninstall(): Boolean;
@@ -492,49 +496,43 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  UserDataLocal: string;
-  UserDataRoaming: string;
+  HasData: Boolean;
   Response: Integer;
-  ResultCode: Integer;
 begin
   if CurUninstallStep = usUninstall then
     UnregisterOptiScanSystemArtifacts();
 
   if CurUninstallStep = usPostUninstall then
   begin
-    UnregisterOptiScanSystemArtifacts();
-    // Proposition : suppression des données utilisateur (quarantaine, historique, préférences, logs).
-    UserDataLocal := ExpandConstant('{localappdata}\optiSCAN');
-    UserDataRoaming := ExpandConstant('{userappdata}\optiSCAN');
+    HasData :=
+      DirExists(ExpandConstant('{commonappdata}\optiSCAN')) or
+      DirExists(ExpandConstant('{sys}\config\systemprofile\AppData\Local\optiSCAN')) or
+      DirExists(ExpandConstant('{localappdata}\optiSCAN')) or
+      DirExists(ExpandConstant('{userappdata}\optiSCAN'));
 
-    if DirExists(UserDataLocal) or DirExists(UserDataRoaming) then
+    if HasData then
     begin
       if ActiveLanguage = 'english' then
         Response := MsgBox(
-          'Do you also want to remove all optiSCAN user data?' + #13#10 + #13#10 +
+          'Do you also want to remove all optiSCAN data?' + #13#10 + #13#10 +
           '  • Scan history' + #13#10 +
-          '  • Quarantined files' + #13#10 +
+          '  • Quarantined files, including the service quarantine' + #13#10 +
           '  • Preferences and exclusions' + #13#10 +
           '  • Logs' + #13#10 + #13#10 +
           'Choose No to keep this data for a future reinstall.',
           mbConfirmation, MB_YESNO or MB_DEFBUTTON2)
       else
         Response := MsgBox(
-          'Voulez-vous aussi supprimer toutes les données utilisateur d''optiSCAN ?' + #13#10 + #13#10 +
+          'Voulez-vous aussi supprimer toutes les données d''optiSCAN ?' + #13#10 + #13#10 +
           '  • Historique des scans' + #13#10 +
-          '  • Fichiers en quarantaine' + #13#10 +
+          '  • Fichiers en quarantaine, y compris celle du service' + #13#10 +
           '  • Préférences et exclusions' + #13#10 +
           '  • Journaux et logs' + #13#10 + #13#10 +
           'Choisir « Non » conserve ces données pour une éventuelle réinstallation.',
           mbConfirmation, MB_YESNO or MB_DEFBUTTON2);
 
       if Response = IDYES then
-      begin
-        if DirExists(UserDataLocal) then
-          DelTree(UserDataLocal, True, True, True);
-        if DirExists(UserDataRoaming) then
-          DelTree(UserDataRoaming, True, True, True);
-      end;
+        RemoveOptiScanStoredData();
     end;
   end;
 end;

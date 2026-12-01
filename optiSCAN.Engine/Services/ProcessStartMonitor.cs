@@ -393,7 +393,9 @@ namespace optiSCAN.Services
                     _notifications.ShowThreatDetected(threat);
                     if (_exclusions.Current.AutoQuarantineEnabled)
                     {
-                        if (_quarantineManager.Quarantine(threat, result.SessionId, analyzedSha256))
+                        if (!_quarantineManager.IsAvailable)
+                            AppLogger.Warn("ProcessStartMonitor", "Quarantaine indisponible, fichier laissé en place : " + threat.FileName);
+                        else if (_quarantineManager.Quarantine(threat, result.SessionId, analyzedSha256))
                             _notifications.ShowQuarantined(threat);
                     }
 

@@ -115,7 +115,7 @@ namespace optiSCAN.Services
         public void ApplyRealtimeProtection(bool enabled)
         {
             _exclusionSettings.Current.RealTimeEnabled = enabled;
-            _exclusionSettings.Current.Save();
+            NoteProtectionSave(_exclusionSettings.Current.Save(), "temps réel");
             HostPolicyStore.PushToService(_userPreferences, _exclusionSettings);
 
             if (_userPreferences.Current.UsePlatformProtectionService
@@ -152,7 +152,7 @@ namespace optiSCAN.Services
         public void ApplyPlatformProtectionService(bool enabled)
         {
             _userPreferences.Current.UsePlatformProtectionService = enabled;
-            _userPreferences.Current.Save();
+            NoteProtectionSave(_userPreferences.Current.Save(), "service de protection");
 
             if (enabled)
             {
@@ -188,7 +188,7 @@ namespace optiSCAN.Services
         public void ApplyRemovableDriveScan(bool enabled)
         {
             _userPreferences.Current.RemovableDriveScanEnabled = enabled;
-            _userPreferences.Current.Save();
+            NoteProtectionSave(_userPreferences.Current.Save(), "lecteurs amovibles");
             HostPolicyStore.PushToService(_userPreferences, _exclusionSettings);
             if (enabled && !ProtectionDelegatedToService()) RemovableDriveScan.Start();
             else RemovableDriveScan.Stop();
@@ -199,7 +199,7 @@ namespace optiSCAN.Services
         public void ApplyAutoQuarantine(bool enabled)
         {
             _exclusionSettings.Current.AutoQuarantineEnabled = enabled;
-            _exclusionSettings.Current.Save();
+            NoteProtectionSave(_exclusionSettings.Current.Save(), "quarantaine automatique");
             HostPolicyStore.PushToService(_userPreferences, _exclusionSettings);
         }
 
@@ -214,7 +214,7 @@ namespace optiSCAN.Services
         {
             SignatureUpdatePolicy.ApplyAutoUpdateTimers(FreshclamUpdater, RulesUpdater, enabled, _userPreferences);
             _userPreferences.Current.SignatureAutoUpdateEnabled = enabled;
-            _userPreferences.Current.Save();
+            NoteProtectionSave(_userPreferences.Current.Save(), "mise à jour des signatures");
             HostPolicyStore.PushToService(_userPreferences, _exclusionSettings);
             RequestProtectionStateRefresh();
         }
@@ -223,7 +223,7 @@ namespace optiSCAN.Services
         public void ApplyProcessMonitor(bool enabled)
         {
             _userPreferences.Current.ProcessMonitorEnabled = enabled;
-            _userPreferences.Current.Save();
+            NoteProtectionSave(_userPreferences.Current.Save(), "surveillance des processus");
             HostPolicyStore.PushToService(_userPreferences, _exclusionSettings);
             if (enabled && _exclusionSettings.Current.RealTimeEnabled && !ProtectionDelegatedToService())
                 ProcessStartMonitor.Start();
@@ -232,11 +232,17 @@ namespace optiSCAN.Services
             RequestProtectionStateRefresh();
         }
 
+        private static void NoteProtectionSave(bool saved, string setting)
+        {
+            if (!saved)
+                AppLogger.Warn("ServiceContainer", "Réglage de protection non enregistré : " + setting);
+        }
+
         /// <summary>Enregistre ou supprime la tâche watchdog anti-manipulation.</summary>
         public void ApplyTamperProtection(bool enabled)
         {
             _userPreferences.Current.TamperProtectionEnabled = enabled;
-            _userPreferences.Current.Save();
+            NoteProtectionSave(_userPreferences.Current.Save(), "surveillance de la protection");
             if (enabled)
                 ProtectionWatchdog.EnsureWatchdogTask();
             else

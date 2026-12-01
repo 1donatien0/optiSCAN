@@ -499,10 +499,16 @@ namespace optiSCAN.ViewModels
                 _notifications.ShowRealTimeDegraded(localDegraded);
             _lastLocalDegraded = localDegraded;
 
-            ProtectionBadgeDetail = degraded == 0
+            var detail = degraded == 0
                 ? null
                 : LocalizationService.Format("Protection_RtDegradedDetail", degraded)
                     + (localDegraded > 0 ? Environment.NewLine + string.Join(Environment.NewLine, _realTimeProtection.HealthIssues) : string.Empty);
+            if (serviceActive && ServiceDetectionWatcher.ServiceQuarantineAvailable == false)
+            {
+                var quarantine = LocalizationService.GetString("Vm_QuarantineUnavailable");
+                detail = string.IsNullOrEmpty(detail) ? quarantine : detail + Environment.NewLine + quarantine;
+            }
+            ProtectionBadgeDetail = detail;
         }
 
         private string? _protectionBadgeDetail;

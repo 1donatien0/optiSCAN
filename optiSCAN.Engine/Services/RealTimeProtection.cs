@@ -881,10 +881,14 @@ namespace optiSCAN.Services
 
                         if (_exclusions.Current.AutoQuarantineEnabled)
                         {
+                            if (!_quarantineManager.IsAvailable)
+                            {
+                                WriteLog($"[RTP] Quarantaine indisponible, fichier laissé en place : {threat.FileName}");
+                            }
                             // Quarantaine automatique activée par l'utilisateur
                             // Empreinte du contenu analysé : si le fichier a changé depuis, la
                             // quarantaine est refusée plutôt que d'isoler un autre contenu.
-                            if (_quarantineManager.Quarantine(threat, result.SessionId, scannedSha256))
+                            else if (_quarantineManager.Quarantine(threat, result.SessionId, scannedSha256))
                             {
                                 WriteLog($"[RTP] Quarantaine auto : {threat.FileName} ({threat.VirusName})");
                                 _notifications.ShowQuarantined(threat);

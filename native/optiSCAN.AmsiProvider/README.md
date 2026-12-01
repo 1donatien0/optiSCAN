@@ -6,7 +6,7 @@ Licence : GPL-3.0-or-later.
 
 ## Fonctionnement
 
-1. Le fournisseur lit au plus 512 Kio du contenu et le nom de l'application.
+1. Le fournisseur lit tout le contenu, par blocs de 512 Kio qui se recouvrent de 64 Kio, et le nom de l'application. Un bloc propre ne conclut pas pour le reste du flux. Une panne de lecture ou du service laisse passer le contenu (fail-open).
 2. Il vérifie que le serveur du tube `\\.\pipe\optiSCAN_Protection` est bien l'hôte du service : session 0, image `optiSCAN.Host.exe` ou `optiSCAN.Service.exe`, processus du service `optiSCANProtection` ou enfant direct créé après lui.
 3. Il envoie `scan_buffer` ; l'hôte copie le contenu dans `scan-staging` et l'analyse avec ClamAV et YARA dans leur AppContainer. Les résultats sont gardés 10 minutes par empreinte SHA-256.
 4. Menace : `AMSI_RESULT_DETECTED` ; Windows bloque l'exécution.

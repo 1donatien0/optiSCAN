@@ -10,6 +10,15 @@ updates:
       # rester sur la dernière version MIT (licence libre sans double licence commerciale).
       - dependency-name: "PDFsharp*"
         versions: [">= 6.3.0"]
+      # .NET 10 est la LTS livrée. Les correctifs restent sur 10.0.x ;
+      # une 11.x mêlerait la ligne STS au runtime LTS.
+      - dependency-name: "System.*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      # Une seule PR pour les deux paquets de couverture.
+      coverlet:
+        patterns:
+          - "coverlet.*"
 
   - package-ecosystem: github-actions
     directory: /

@@ -182,6 +182,14 @@ public sealed class ProtectionPipeResponse
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? RealTimeDegradedFolders { get; set; }
 
+    /// <summary>
+    /// Faux si la quarantaine du service n'a pas de clé enregistrée. Null : le service
+    /// n'a pas répondu sur ce point (version plus ancienne).
+    /// </summary>
+    [JsonPropertyName("quarantine_available")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? QuarantineAvailable { get; set; }
+
     public static ProtectionPipeResponse SuccessClean() => new() { Ok = true, Clean = true };
 
     public static ProtectionPipeResponse Threat(string name, string? engine = null, bool incomplete = false) => new()

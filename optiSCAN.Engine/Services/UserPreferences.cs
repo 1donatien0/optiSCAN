@@ -195,7 +195,10 @@ namespace optiSCAN.Services
                     if (!Directory.Exists(dir))
                         Directory.CreateDirectory(dir);
 
-                    return SecureStore.Save(FilePath, this);
+                    var saved = SecureStore.Save(FilePath, this);
+                    if (!saved)
+                        AppLogger.Warn("UserPreferences", "Les préférences n'ont pas été enregistrées");
+                    return saved;
                 }
                 catch (Exception ex) when (!ex.IsFatal())
                 {
@@ -262,7 +265,10 @@ namespace optiSCAN.Services
                     var dir = Path.GetDirectoryName(securePath)!;
                     if (!Directory.Exists(dir))
                         Directory.CreateDirectory(dir);
-                    return SecureStore.Save(securePath, prefs);
+                    var saved = SecureStore.Save(securePath, prefs);
+                    if (!saved)
+                        AppLogger.Warn("UserPreferences", "Les préférences n'ont pas été enregistrées");
+                    return saved;
                 }
                 catch (Exception ex) when (!ex.IsFatal())
                 {

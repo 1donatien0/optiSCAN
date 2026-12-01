@@ -142,7 +142,10 @@ namespace optiSCAN.Services
                 try
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-                    return SecureStore.Save(SettingsPath, this);
+                    var saved = SecureStore.Save(SettingsPath, this);
+                    if (!saved)
+                        AppLogger.Warn("ExclusionSettings", "Les exclusions n'ont pas été enregistrées");
+                    return saved;
                 }
                 catch (Exception ex) when (!ex.IsFatal())
                 {
