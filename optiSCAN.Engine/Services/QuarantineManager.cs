@@ -319,14 +319,24 @@ namespace optiSCAN.Services
                     return false;
                 }
 
-                // Le parent a été lu sur sa poignée, sans course. Un compte standard qui a pu
-                // déposer le fichier : la quarantaine s'applique. System32 et Program Files restent.
-                if (trust is ProcessTrust.System or ProcessTrust.ElevatedAdministrator
-                    && !source.ParentWritableByStandardAccount)
+                // Le parent a été lu sur sa poignée, sans course. Seuls SYSTEM, les Administrateurs
+                // et TrustedInstaller ferment la quarantaine. Tout autre compte qui peut écrire,
+                // ou un propriétaire qui n'est pas l'un de ces trois, l'ouvre.
+                if (trust is ProcessTrust.System or ProcessTrust.ElevatedAdministrator)
                 {
-                    AppLogger.Warn("QuarantineManager",
-                        "Quarantaine refusée, emplacement non modifiable par un compte standard, fichier laissé en place : " + threat.FilePath);
-                    return false;
+                    if (source.ParentWrite == SafePathDelete.ParentWriteDecision.DaclUnreadable)
+                    {
+                        AppLogger.Warn("QuarantineManager",
+                            "DACL du dossier parent illisible, quarantaine refusée : " + threat.FilePath);
+                        return false;
+                    }
+
+                    if (source.ParentWrite == SafePathDelete.ParentWriteDecision.PrivilegedOnly)
+                    {
+                        AppLogger.Warn("QuarantineManager",
+                            "Quarantaine refusée, emplacement réservé à SYSTEM, aux Administrateurs et à TrustedInstaller, fichier laissé en place : " + threat.FilePath);
+                        return false;
+                    }
                 }
 
                 var id = Guid.NewGuid().ToString("N");

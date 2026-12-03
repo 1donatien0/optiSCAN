@@ -179,9 +179,9 @@ internal static class SafePathDelete
                 return null;
             }
 
-            var standardCanWrite = ParentWritableByStandardAccount(parent);
+            var parentWrite = ClassifyParentWrite(parent);
             if ((tag.FileAttributes & FileAttributeReparsePoint) == 0)
-                return new QuarantineHandle(nameHandle, dataHandle: null, standardCanWrite);
+                return new QuarantineHandle(nameHandle, dataHandle: null, parentWrite);
 
             // Fichier cloud : les données passent par le filtre, donc un accès qui suit le
             // point de réanalyse. Le nom est verrouillé par le premier accès ; on vérifie
@@ -200,7 +200,7 @@ internal static class SafePathDelete
                 return null;
             }
 
-            return new QuarantineHandle(nameHandle, new SafeFileHandle(dataRaw, ownsHandle: true), standardCanWrite);
+            return new QuarantineHandle(nameHandle, new SafeFileHandle(dataRaw, ownsHandle: true), parentWrite);
         }
         finally
         {
@@ -272,20 +272,15 @@ internal static class SafePathDelete
         private readonly SafeFileHandle _name;
         private readonly SafeFileHandle? _data;
 
-        internal QuarantineHandle(SafeFileHandle name, SafeFileHandle? dataHandle, bool parentWritableByStandardAccount)
+        internal QuarantineHandle(SafeFileHandle name, SafeFileHandle? dataHandle, ParentWriteDecision parentWrite)
         {
             _name = name;
             _data = dataHandle;
-            ParentWritableByStandardAccount = parentWritableByStandardAccount;
+            ParentWrite = parentWrite;
         }
 
-        /// <summary>
-        /// Le dossier parent, lu sur la poignée déjà ouverte, accorde l'ajout d'un fichier à un
-        /// compte non administrateur (Users, Authenticated Users, Everyone, INTERACTIVE, ou un
-        /// compte utilisateur). System32 et Program Files ne le sont pas ; ProgramData et le
-        /// dossier de démarrage le sont.
-        /// </summary>
-        internal bool ParentWritableByStandardAccount { get; }
+        /// <summary>Décision lue sur la poignée du dossier parent, sans course.</summary>
+        internal ParentWriteDecision ParentWrite { get; }
 
         private SafeFileHandle Data => _data ?? _name;
 
@@ -448,52 +443,117 @@ internal static class SafePathDelete
         public IntPtr SecurityQualityOfService;
     }
 
-    /// <summary>
-    /// Vrai si un compte non administrateur peut ajouter un fichier dans ce dossier.
-    /// La poignée est celle déjà ouverte sans suivre de jonction. En cas de doute, faux :
-    /// la quarantaine privilégiée laisse alors le fichier en place.
-    /// </summary>
-    private static bool ParentWritableByStandardAccount(IntPtr parent)
+    /// <summary>Protégé, ouvert à un compte hors liste blanche, ou DACL illisible.</summary>
+    internal enum ParentWriteDecision
     {
-        if (!TryReadDacl(parent, out var descriptor) || descriptor.DiscretionaryAcl == null)
-            return false;
+        PrivilegedOnly,
+        NonPrivilegedCanWrite,
+        DaclUnreadable,
+    }
 
+#if OPTISCAN_TEST_HOOKS
+    /// <summary>Simule un échec de lecture de la DACL. Les tests le remettent à faux.</summary>
+    internal static bool ForceUnreadableParentDacl { get; set; }
+#endif
+
+    /// <summary>
+    /// Un dossier n'est protégé que si chaque droit d'écriture actif vise SYSTEM, les
+    /// Administrateurs ou TrustedInstaller, et si son propriétaire est l'un de ces trois.
+    /// Tout autre compte, connu ou non, ouvre la quarantaine. Une DACL illisible reste un refus.
+    /// </summary>
+    private static ParentWriteDecision ClassifyParentWrite(IntPtr parent)
+    {
+#if OPTISCAN_TEST_HOOKS
+        if (ForceUnreadableParentDacl)
+        {
+            AppLogger.Warn("SafePathDelete", "DACL du dossier parent illisible, quarantaine refusée");
+            return ParentWriteDecision.DaclUnreadable;
+        }
+#endif
+        if (!TryReadDacl(parent, out var descriptor))
+        {
+            AppLogger.Warn("SafePathDelete", "DACL du dossier parent illisible, quarantaine refusée");
+            return ParentWriteDecision.DaclUnreadable;
+        }
+
+        return NonPrivilegedCanWrite(descriptor)
+            ? ParentWriteDecision.NonPrivilegedCanWrite
+            : ParentWriteDecision.PrivilegedOnly;
+    }
+
+    /// <summary>
+    /// Vrai si un compte hors de la liste blanche peut écrire, ou si le propriétaire n'est
+    /// pas privilégié (WRITE_DAC implicite, sauf ACE OWNER RIGHTS).
+    /// </summary>
+    internal static bool NonPrivilegedCanWrite(RawSecurityDescriptor descriptor)
+    {
+        // DACL absente : tout le monde a tous les droits.
+        if (descriptor.DiscretionaryAcl == null)
+            return true;
+
+        var ownerRightsLimit = false;
         foreach (GenericAce ace in descriptor.DiscretionaryAcl)
         {
-            if (ace is not CommonAce allowed || allowed.AceType != AceType.AccessAllowed)
+            if (ace.AceFlags.HasFlag(AceFlags.InheritOnly))
                 continue;
-            if (allowed.AceFlags.HasFlag(AceFlags.InheritOnly))
+            if (!TryReadAllow(ace, out var sid, out var mask))
+            {
+                if (IsUnparsedAllow(ace))
+                    return true;
                 continue;
-            if ((allowed.AccessMask & StandardWriteMask) == 0)
-                continue;
-            if (IsStandardWriter(allowed.SecurityIdentifier))
+            }
+
+            if (IsOwnerRights(sid))
+                ownerRightsLimit = true;
+            if ((mask & WriteMask) != 0 && !IsPrivilegedWriter(sid))
                 return true;
         }
+
+        // Sans ACE OWNER RIGHTS, le propriétaire a WRITE_DAC même si la DACL ne le dit pas.
+        if (!ownerRightsLimit && descriptor.Owner != null && !IsPrivilegedWriter(descriptor.Owner))
+            return true;
+        if (!ownerRightsLimit && descriptor.Owner == null)
+            return true;
 
         return false;
     }
 
-    private const int StandardWriteMask =
-        0x2 | 0x4 | 0x40000000 | 0x10000000;
+    /// <summary>Ajout de fichier, de sous-dossier, écriture générique, WRITE_DAC et WRITE_OWNER.</summary>
+    private const int WriteMask = 0x2 | 0x4 | 0x40000 | 0x80000 | 0x40000000 | 0x10000000;
 
-    private static bool IsStandardWriter(SecurityIdentifier sid)
+    private static readonly SecurityIdentifier TrustedInstaller = new(
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+
+    private static readonly SecurityIdentifier OwnerRights = new("S-1-3-4");
+
+    private static bool IsPrivilegedWriter(SecurityIdentifier sid) =>
+        sid.IsWellKnown(WellKnownSidType.LocalSystemSid)
+        || sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)
+        || sid == TrustedInstaller;
+
+    private static bool IsOwnerRights(SecurityIdentifier sid) => sid == OwnerRights;
+
+    private static bool TryReadAllow(GenericAce ace, out SecurityIdentifier sid, out int mask)
     {
-        if (sid.IsWellKnown(WellKnownSidType.WorldSid)
-            || sid.IsWellKnown(WellKnownSidType.InteractiveSid)
-            || sid.IsWellKnown(WellKnownSidType.AuthenticatedUserSid)
-            || sid.IsWellKnown(WellKnownSidType.BuiltinUsersSid))
-            return true;
-
-        // Compte d'utilisateur (local ou de domaine). Les comptes privilégiés et les
-        // services (TrustedInstaller compris) n'ouvrent pas la quarantaine.
-        if (sid.IsWellKnown(WellKnownSidType.LocalSystemSid)
-            || sid.IsWellKnown(WellKnownSidType.LocalServiceSid)
-            || sid.IsWellKnown(WellKnownSidType.NetworkServiceSid)
-            || sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)
-            || sid.IsWellKnown(WellKnownSidType.CreatorOwnerSid))
-            return false;
-        return sid.Value.StartsWith("S-1-5-21-", StringComparison.Ordinal);
+        switch (ace)
+        {
+            case CommonAce common when common.AceType == AceType.AccessAllowed:
+                sid = common.SecurityIdentifier;
+                mask = common.AccessMask;
+                return true;
+            case ObjectAce obj when obj.AceType == AceType.AccessAllowedObject:
+                sid = obj.SecurityIdentifier;
+                mask = obj.AccessMask;
+                return true;
+            default:
+                sid = null!;
+                mask = 0;
+                return false;
+        }
     }
+
+    private static bool IsUnparsedAllow(GenericAce ace) =>
+        ace.AceType is AceType.AccessAllowedCallback or AceType.AccessAllowedCallbackObject;
 
     private static bool TryReadDacl(IntPtr parent, out RawSecurityDescriptor descriptor)
     {

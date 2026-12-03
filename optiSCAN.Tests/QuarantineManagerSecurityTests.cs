@@ -2,6 +2,8 @@
 using optiSCAN.Models;
 using optiSCAN.Platform;
 using optiSCAN.Services;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 
@@ -123,6 +125,160 @@ public sealed class QuarantineManagerSecurityTests
             try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
         }
     }
+
+    [Fact]
+    public void Inherit_only_creator_owner_on_system32_is_ignored()
+    {
+        var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        var raw = new RawSecurityDescriptor(new DirectoryInfo(system).GetAccessControl().GetSecurityDescriptorBinaryForm(), 0);
+        var inheritOnlyCreator = false;
+        foreach (GenericAce ace in raw.DiscretionaryAcl!)
+        {
+            if (ace is CommonAce common
+                && common.AceFlags.HasFlag(AceFlags.InheritOnly)
+                && common.SecurityIdentifier.IsWellKnown(WellKnownSidType.CreatorOwnerSid))
+                inheritOnlyCreator = true;
+        }
+
+        Assert.True(inheritOnlyCreator);
+        Assert.False(SafePathDelete.NonPrivilegedCanWrite(raw));
+        Assert.False(SafePathDelete.NonPrivilegedCanWrite(new RawSecurityDescriptor(
+            "O:SYD:P(A;IO;FA;;;CO)(A;;FA;;;SY)(A;;FA;;;BA)")));
+    }
+
+    [Fact]
+    public void Add_file_ace_for_remote_desktop_users_opens_quarantine()
+    {
+        AssertQuarantinedWhen(dir =>
+        {
+            var security = ClosedParent(dir, suppressOwner: true);
+            security.AddAccessRule(Allow(new SecurityIdentifier("S-1-5-32-555"), FileSystemRights.CreateFiles));
+            new DirectoryInfo(dir).SetAccessControl(security);
+        });
+    }
+
+    [Fact]
+    public void User_owner_with_a_closed_dacl_opens_quarantine()
+    {
+        AssertQuarantinedWhen(dir =>
+        {
+            var security = ClosedParent(dir, suppressOwner: false);
+            new DirectoryInfo(dir).SetAccessControl(security);
+        });
+    }
+
+    [Fact]
+    public void Write_dac_ace_for_users_opens_quarantine()
+    {
+        AssertQuarantinedWhen(dir =>
+        {
+            var security = ClosedParent(dir, suppressOwner: true);
+            security.AddAccessRule(Allow(
+                new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+                FileSystemRights.ChangePermissions));
+            new DirectoryInfo(dir).SetAccessControl(security);
+        });
+    }
+
+    [Fact]
+    public void Unreadable_parent_dacl_leaves_the_file_and_is_logged()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_dacl_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var sample = Path.Combine(root, "sample.bin");
+        SafePathDelete.ForceUnreadableParentDacl = true;
+        try
+        {
+            File.WriteAllBytes(sample, [7, 7, 7, 7]);
+            var qm = new QuarantineManager(Path.Combine(root, "q"));
+            var threat = new ThreatInfo
+            {
+                FilePath = sample,
+                VirusName = "UnitTest.Unreadable",
+                FileSize = 4,
+                DetectedAt = DateTime.UtcNow,
+                Status = ThreatStatus.Detected,
+            };
+            Assert.False(qm.Quarantine(threat, default, null, ProcessTrust.System));
+            Assert.Equal(ThreatStatus.Detected, threat.Status);
+            Assert.True(File.Exists(sample));
+            Assert.Empty(qm.GetEntries());
+            var log = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "optiSCAN", "Logs", "optiscan-" + DateTime.Now.ToString("yyyy-MM-dd") + ".log");
+            var written = File.ReadAllText(log);
+            Assert.Contains("DACL du dossier parent illisible, quarantaine refusée", written);
+            Assert.Contains(Path.GetFileName(root), written);
+        }
+        finally
+        {
+            SafePathDelete.ForceUnreadableParentDacl = false;
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    private static void AssertQuarantinedWhen(Action<string> protectParent)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_acl_" + Guid.NewGuid().ToString("N"));
+        var dir = Path.Combine(root, "folder");
+        Directory.CreateDirectory(dir);
+        var sample = Path.Combine(dir, "sample.bin");
+        try
+        {
+            File.WriteAllBytes(sample, [4, 4, 4, 4]);
+            var file = new FileInfo(sample).GetAccessControl();
+            file.SetAccessRuleProtection(true, false);
+            file.AddAccessRule(new FileSystemAccessRule(
+                WindowsIdentity.GetCurrent().User!,
+                FileSystemRights.Read | FileSystemRights.Delete,
+                AccessControlType.Allow));
+            new FileInfo(sample).SetAccessControl(file);
+            protectParent(dir);
+            var qm = new QuarantineManager(Path.Combine(root, "q"));
+            var threat = new ThreatInfo
+            {
+                FilePath = sample,
+                VirusName = "UnitTest.Acl",
+                FileSize = 4,
+                DetectedAt = DateTime.UtcNow,
+                Status = ThreatStatus.Detected,
+            };
+            Assert.True(qm.Quarantine(threat, default, null, ProcessTrust.System));
+            Assert.False(File.Exists(sample));
+            Assert.Equal(ThreatStatus.Quarantined, threat.Status);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    /// <summary>
+    /// DACL sans héritage : SYSTEM et Administrateurs ont tout, le compte courant peut encore
+    /// ouvrir et supprimer, sans droit d'écriture. <paramref name="suppressOwner"/> pose une
+    /// ACE OWNER RIGHTS en lecture seule, qui retire le WRITE_DAC implicite du propriétaire.
+    /// </summary>
+    private static DirectorySecurity ClosedParent(string dir, bool suppressOwner)
+    {
+        var me = WindowsIdentity.GetCurrent().User!;
+        var open = FileSystemRights.ListDirectory | FileSystemRights.ReadAttributes
+            | FileSystemRights.ReadPermissions | FileSystemRights.Traverse
+            | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles
+            | FileSystemRights.Synchronize;
+        var security = new DirectoryInfo(dir).GetAccessControl();
+        security.SetAccessRuleProtection(true, false);
+        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, false, typeof(SecurityIdentifier)))
+            security.RemoveAccessRuleSpecific(rule);
+        security.AddAccessRule(Allow(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl));
+        security.AddAccessRule(Allow(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl));
+        security.AddAccessRule(Allow(me, open));
+        if (suppressOwner)
+            security.AddAccessRule(Allow(new SecurityIdentifier("S-1-3-4"), FileSystemRights.ReadAndExecute | FileSystemRights.ReadPermissions));
+        return security;
+    }
+
+    private static FileSystemAccessRule Allow(SecurityIdentifier sid, FileSystemRights rights) =>
+        new(sid, rights, InheritanceFlags.None, PropagationFlags.None, AccessControlType.Allow);
 
     [Theory]
     [InlineData("ProgramData")]
