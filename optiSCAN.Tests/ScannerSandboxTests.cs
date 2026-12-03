@@ -18,8 +18,9 @@ public sealed class ScannerSandboxTests : IDisposable
 
     public void Dispose()
     {
-        ScannerSandbox.OverrideRequired = null;
-        ClamdIsolation.ConfineGrantsToTrustedRoot = true;
+        // Revenir au forçage de la fixture, pas au jeton réel.
+        ScannerSandbox.OverrideRequired = false;
+        ClamdIsolation.ConfineGrantsToTrustedRoot = false;
     }
 
     [Theory]
@@ -66,6 +67,48 @@ public sealed class ScannerSandboxTests : IDisposable
     {
         ScannerSandbox.OverrideRequired = true;
         Assert.StartsWith(Path.GetTempPath(), ScannerSandbox.WorkDirectory, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Elevated_administrator_confines_the_scanner_on_the_protected_root()
+    {
+        if (ProcessTrustLevel.Current != ProcessTrust.ElevatedAdministrator)
+            Assert.Skip("réservé à un administrateur élevé, hors SYSTEM");
+
+        ScannerSandbox.OverrideRequired = null;
+        ClamdIsolation.ConfineGrantsToTrustedRoot = true;
+        var secretDir = Directory.CreateTempSubdirectory("optiscan_secret_elev_").FullName;
+        try
+        {
+            var root = TrustedRoot.ElevatedDirectory;
+            Assert.NotNull(root);
+            var work = Path.GetFullPath(ScannerSandbox.WorkDirectory)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var fullRoot = Path.GetFullPath(root)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            Assert.StartsWith(fullRoot + Path.DirectorySeparatorChar, work + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            Assert.EndsWith(Path.DirectorySeparatorChar + "scanner-work", work, StringComparison.OrdinalIgnoreCase);
+            Assert.False(work.StartsWith(Path.GetTempPath(), StringComparison.OrdinalIgnoreCase));
+
+            var secret = Path.Combine(secretDir, "secret.txt");
+            File.WriteAllText(secret, "top-secret-value");
+            Assert.False(ClamdIsolation.TryGrant(secretDir, readOnly: true));
+
+            var (exit, output, contained) = Run("/d", "/c", "type", secret);
+            Assert.True(contained);
+            Assert.NotEqual(0, exit);
+            Assert.DoesNotContain("top-secret-value", output);
+
+            var (_, childOutput, childContained) = Run("/d", "/c", Cmd, "/d", "/c", "echo child-ran");
+            Assert.True(childContained);
+            Assert.DoesNotContain("child-ran", childOutput);
+        }
+        finally
+        {
+            ScannerSandbox.OverrideRequired = false;
+            ClamdIsolation.ConfineGrantsToTrustedRoot = false;
+            try { Directory.Delete(secretDir, recursive: true); } catch { /* best effort */ }
+        }
     }
 
     [Fact]

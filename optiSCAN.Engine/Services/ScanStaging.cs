@@ -25,28 +25,26 @@ internal static class ScanStaging
     /// Administrateur élevé : %ProgramData%\optiSCAN.Elevated\scan-staging.
     /// Utilisateur : dossier temporaire du compte.
     /// </summary>
-    internal static string Root
+    internal static string Root => RootFor(ProcessTrustLevel.Current);
+
+    internal static string RootFor(ProcessTrust trust)
     {
-        get
+        var temp = Path.Combine(Path.GetTempPath(), "optiscan_" + FolderName);
+        if (trust == ProcessTrust.ElevatedAdministrator)
         {
-            var trust = ProcessTrustLevel.Current;
-            var temp = Path.Combine(Path.GetTempPath(), "optiscan_" + FolderName);
-            if (trust == ProcessTrust.ElevatedAdministrator)
-            {
-                var elevated = TrustedRoot.ElevatedDirectory
-                    ?? throw new InvalidOperationException("La racine élevée protégée est indisponible.");
-                return SessionPaths.ScanStagingDirectory(trust, OptiScanProgramData.DirectoryPath, elevated, temp);
-            }
-
-            if (trust == ProcessTrust.System)
-            {
-                if (!OptiScanProgramData.EnsureTrusted())
-                    throw new InvalidOperationException("Le stockage sécurisé du scan SYSTEM est indisponible.");
-                return SessionPaths.ScanStagingDirectory(trust, OptiScanProgramData.DirectoryPath, OptiScanProgramData.DirectoryPath, temp);
-            }
-
-            return temp;
+            var elevated = TrustedRoot.ElevatedDirectory
+                ?? throw new InvalidOperationException("La racine élevée protégée est indisponible.");
+            return SessionPaths.ScanStagingDirectory(trust, OptiScanProgramData.DirectoryPath, elevated, temp);
         }
+
+        if (trust == ProcessTrust.System)
+        {
+            if (!OptiScanProgramData.EnsureTrusted())
+                throw new InvalidOperationException("Le stockage sécurisé du scan SYSTEM est indisponible.");
+            return SessionPaths.ScanStagingDirectory(trust, OptiScanProgramData.DirectoryPath, OptiScanProgramData.DirectoryPath, temp);
+        }
+
+        return temp;
     }
 
     // Dossiers de copie en cours d'analyse, et ceux supprimés récemment (date de suppression).

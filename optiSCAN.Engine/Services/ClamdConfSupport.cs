@@ -20,9 +20,10 @@ namespace optiSCAN.Services
 
         public static string GetPipePath() => Path.Combine(RuntimeDirectory(), "clamd.pipe");
 
-        private static string RuntimeDirectory()
+        private static string RuntimeDirectory() => RuntimeDirectory(ProcessTrustLevel.Current);
+
+        internal static string RuntimeDirectory(ProcessTrust trust)
         {
-            var trust = ProcessTrustLevel.Current;
             var local = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "optiSCAN");
             if (trust == ProcessTrust.ElevatedAdministrator)

@@ -99,6 +99,18 @@ public sealed class ProcessTrustLevelTests
         }
     }
 
+    [Fact]
+    public void User_staging_stays_in_temp_whatever_the_live_token()
+    {
+        var staging = ScanStaging.RootFor(ProcessTrust.User);
+
+        Assert.StartsWith(Path.GetTempPath(), staging, StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith(
+            Path.DirectorySeparatorChar + "optiscan_scan-staging",
+            Path.GetFullPath(staging).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool IsUnder(string path, string root)
     {
         var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);

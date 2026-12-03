@@ -33,7 +33,7 @@ public sealed class EicarIntegrationTests : IDisposable
 
     public void Dispose()
     {
-        ScannerSandbox.OverrideRequired = null;
+        ScannerSandbox.OverrideRequired = false;
         try { Directory.Delete(_sampleDir, recursive: true); } catch { /* best effort */ }
     }
 

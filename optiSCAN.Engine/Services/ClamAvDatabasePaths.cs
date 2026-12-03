@@ -81,10 +81,12 @@ namespace optiSCAN.Services
         /// sinon <c>%LocalAppData%\optiSCAN\clamav\database</c> avec copie initiale
         /// des bases depuis le chemin en lecture seule.
         /// </summary>
-        public static string ResolveWritableDatabaseDir(string clamavBinDir)
+        public static string ResolveWritableDatabaseDir(string clamavBinDir) =>
+            ResolveWritableDatabaseDir(clamavBinDir, ProcessTrustLevel.Current);
+
+        internal static string ResolveWritableDatabaseDir(string clamavBinDir, ProcessTrust trust)
         {
             var preferred = ResolvePreferredDatabaseDir(clamavBinDir);
-            var trust = ProcessTrustLevel.Current;
 
             if (trust == ProcessTrust.ElevatedAdministrator)
             {

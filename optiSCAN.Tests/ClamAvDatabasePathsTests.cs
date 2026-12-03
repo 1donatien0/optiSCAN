@@ -135,21 +135,8 @@ public sealed class ClamAvDatabasePathsTests
 
         try
         {
-            var resolved = ClamAvDatabasePaths.ResolveWritableDatabaseDir(binDir);
-            if (ProcessTrustLevel.Current == ProcessTrust.ElevatedAdministrator)
-            {
-                var elevated = TrustedRoot.ElevatedDirectory;
-                Assert.NotNull(elevated);
-                Assert.Equal(
-                    Path.GetFullPath(Path.Combine(elevated, "clamav", "database")),
-                    Path.GetFullPath(resolved),
-                    ignoreCase: true);
-                Assert.True(File.Exists(Path.Combine(resolved, "main.cvd")));
-            }
-            else
-            {
-                Assert.Equal(Path.GetFullPath(dbDir), resolved, ignoreCase: true);
-            }
+            var resolved = ClamAvDatabasePaths.ResolveWritableDatabaseDir(binDir, ProcessTrust.User);
+            Assert.Equal(Path.GetFullPath(dbDir), resolved, ignoreCase: true);
         }
         finally
         {
@@ -172,20 +159,11 @@ public sealed class ClamAvDatabasePathsTests
 
         try
         {
+            if (ProcessTrustLevel.Current != ProcessTrust.User)
+                Assert.Skip("le cache du moteur suit le jeton réel ; la formule de chemin est testée à part");
+
             var engine = new ClamAvEngine(binDir, new NoExclusions());
             var first = engine.DatabaseDir;
-            if (ProcessTrustLevel.Current == ProcessTrust.ElevatedAdministrator)
-            {
-                var elevated = TrustedRoot.ElevatedDirectory;
-                Assert.NotNull(elevated);
-                Assert.Equal(
-                    Path.GetFullPath(Path.Combine(elevated, "clamav", "database")),
-                    Path.GetFullPath(first),
-                    ignoreCase: true);
-                Assert.Same(first, engine.DatabaseDir);
-                return;
-            }
-
             Assert.Equal(Path.GetFullPath(dbDir), first, ignoreCase: true);
 
             // Pas de nouveau dossier de test créé : le résultat gardé est rendu tel quel.
