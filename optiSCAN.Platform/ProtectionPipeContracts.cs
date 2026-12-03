@@ -190,6 +190,14 @@ public sealed class ProtectionPipeResponse
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? QuarantineAvailable { get; set; }
 
+    /// <summary>
+    /// Vrai si le service n'a pas pu établir %ProgramData%\optiSCAN. Null : service plus ancien,
+    /// qui ne connaît pas le champ. L'ajout ne change pas la version du protocole.
+    /// </summary>
+    [JsonPropertyName("storage_untrusted")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? StorageUntrusted { get; set; }
+
     public static ProtectionPipeResponse SuccessClean() => new() { Ok = true, Clean = true };
 
     public static ProtectionPipeResponse Threat(string name, string? engine = null, bool incomplete = false) => new()

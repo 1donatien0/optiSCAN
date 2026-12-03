@@ -385,6 +385,7 @@ public sealed class ProtectionPipeServer : IDisposable
                     Ok = true,
                     Clean = true,
                     Message = $"clam={_orchestrator.IsClamAvAvailable};yara={_orchestrator.IsYaraAvailable}",
+                    StorageUntrusted = OptiScanProgramData.StorageUntrusted,
                 };
 
             case ProtectionPipeOperations.Shutdown:
@@ -442,6 +443,7 @@ public sealed class ProtectionPipeServer : IDisposable
                     LatestSequence = log.LatestSequence,
                     RealTimeDegradedFolders = degraded,
                     QuarantineAvailable = _quarantineAdmin?.IsAvailable,
+                    StorageUntrusted = OptiScanProgramData.StorageUntrusted,
                 };
             }
 

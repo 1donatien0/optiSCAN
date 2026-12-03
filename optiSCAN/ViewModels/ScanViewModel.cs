@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using optiSCAN.Localization;
 using optiSCAN.Models;
+using optiSCAN.Platform;
 using optiSCAN.Services;
 using optiSCAN.Strings;
 using System.Collections.ObjectModel;
@@ -507,6 +508,16 @@ namespace optiSCAN.ViewModels
             {
                 var quarantine = LocalizationService.GetString("Vm_QuarantineUnavailable");
                 detail = string.IsNullOrEmpty(detail) ? quarantine : detail + Environment.NewLine + quarantine;
+            }
+            if (serviceActive && ServiceDetectionWatcher.ServiceStorageUntrusted == true)
+            {
+                var storage = LocalizationService.GetString("Vm_StorageUntrusted");
+                detail = string.IsNullOrEmpty(detail) ? storage : detail + Environment.NewLine + storage;
+            }
+            if (ElevatedSessionGuard.IsElevatedUserSession && TrustedRoot.ElevatedDirectory == null)
+            {
+                var elevated = LocalizationService.GetString("Vm_ElevatedRootUnavailable");
+                detail = string.IsNullOrEmpty(detail) ? elevated : detail + Environment.NewLine + elevated;
             }
             ProtectionBadgeDetail = detail;
         }

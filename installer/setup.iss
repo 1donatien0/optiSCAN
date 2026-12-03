@@ -207,12 +207,10 @@ Source: "licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\scripts\add-defender-exclusions.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 ; Minifiltre : non livré (prototype sous native/, ni compilé ni copié). Le fournisseur AMSI,
 ; lui, est livré avec le service (voir plus haut).
-[Dirs]
-; Propriétaire administrateur : un utilisateur ne peut pas préparer une jonction avant le service.
-; optiSCAN.Elevated n'est pas créé ici. Les ACE d'Inno s'ajouteraient à l'héritage de ProgramData,
-; qui donne des droits aux utilisateurs, et le contrôle de la DACL protégée échouerait.
-; Le code le crée au premier lancement élevé.
-Name: "{commonappdata}\optiSCAN"; Permissions: admins-full system-full
+; {commonappdata}\optiSCAN et optiSCAN.Elevated ne sont pas créés ici. Les ACE d'Inno
+; s'ajouteraient à l'héritage de ProgramData : jusqu'au premier démarrage du service,
+; un utilisateur pourrait y créer des dossiers et y garder des poignées. Le service et
+; le mode administrateur créent ces racines avec leur descripteur.
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
@@ -476,6 +474,36 @@ begin
     RegDeleteKeyIncludingSubkeys(HKLM, 'SOFTWARE\optiSCAN');
 end;
 
+procedure DeleteMatchingDirectories(const Pattern: String);
+var
+  FindRec: TFindRec;
+  Root: String;
+begin
+  // DelTree ne prend pas de joker. Les racines renommées s'appellent
+  // optiSCAN.untrusted-<guid> et optiSCAN.Elevated.untrusted-<guid>.
+  Root := ExpandConstant('{commonappdata}');
+  if FindFirst(Root + '\' + Pattern, FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and $10) <> 0 then
+          DelTree(Root + '\' + FindRec.Name, True, True, True);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+function MatchingDirectoryExists(const Pattern: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := FindFirst(ExpandConstant('{commonappdata}') + '\' + Pattern, FindRec);
+  if Result then
+    FindClose(FindRec);
+end;
+
 procedure RemoveOptiScanStoredData();
 begin
   // Données machine, dont la quarantaine du service. Appelé seulement si l'utilisateur
@@ -484,6 +512,8 @@ begin
     DelTree(ExpandConstant('{commonappdata}\optiSCAN'), True, True, True);
   if DirExists(ExpandConstant('{commonappdata}\optiSCAN.Elevated')) then
     DelTree(ExpandConstant('{commonappdata}\optiSCAN.Elevated'), True, True, True);
+  DeleteMatchingDirectories('optiSCAN.untrusted-*');
+  DeleteMatchingDirectories('optiSCAN.Elevated.untrusted-*');
   if DirExists(ExpandConstant('{sys}\config\systemprofile\AppData\Local\optiSCAN')) then
     DelTree(ExpandConstant('{sys}\config\systemprofile\AppData\Local\optiSCAN'), True, True, True);
   if DirExists(ExpandConstant('{localappdata}\optiSCAN')) then
@@ -512,6 +542,8 @@ begin
     HasData :=
       DirExists(ExpandConstant('{commonappdata}\optiSCAN')) or
       DirExists(ExpandConstant('{commonappdata}\optiSCAN.Elevated')) or
+      MatchingDirectoryExists('optiSCAN.untrusted-*') or
+      MatchingDirectoryExists('optiSCAN.Elevated.untrusted-*') or
       DirExists(ExpandConstant('{sys}\config\systemprofile\AppData\Local\optiSCAN')) or
       DirExists(ExpandConstant('{localappdata}\optiSCAN')) or
       DirExists(ExpandConstant('{userappdata}\optiSCAN'));

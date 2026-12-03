@@ -35,4 +35,17 @@ public sealed class ProtectionPipeContractsTests
         Assert.Equal("EICAR_Test", response.ThreatName);
         Assert.Equal("YARA", response.Engine);
     }
+
+    [Fact]
+    public void Storage_untrusted_round_trips_as_its_own_field()
+    {
+        var response = new ProtectionPipeResponse { Ok = true, StorageUntrusted = true };
+
+        var json = JsonSerializer.Serialize(response, JsonOptions);
+        var roundTrip = JsonSerializer.Deserialize<ProtectionPipeResponse>(json, JsonOptions);
+
+        Assert.Contains("\"storage_untrusted\":true", json, StringComparison.Ordinal);
+        Assert.NotNull(roundTrip);
+        Assert.True(roundTrip!.StorageUntrusted);
+    }
 }

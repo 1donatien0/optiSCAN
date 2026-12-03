@@ -33,12 +33,19 @@ public static class ProtectionPipeShutdownToken
         if (OperatingSystem.IsWindows() && !OptiScanProgramData.EnsureTrusted())
             return;
         var dir = Path.GetDirectoryName(TokenFilePath)!;
+        Directory.CreateDirectory(dir);
 
-        var attributes = File.Exists(TokenFilePath) ? File.GetAttributes(TokenFilePath) : (FileAttributes)0;
-        if ((attributes & FileAttributes.ReparsePoint) != 0)
+        // L'ancien fichier, ou un lien posé à sa place, est supprimé sans être suivi.
+        // CreateNew refuse de réécrire l'objet qu'une poignée tiendrait encore.
+        if (!ProtectedDirectory.TryRemoveExisting(TokenFilePath))
             return;
 
-        File.WriteAllText(TokenFilePath, token, Encoding.UTF8);
+        using (var stream = new FileStream(TokenFilePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            var bytes = Encoding.UTF8.GetBytes(token);
+            stream.Write(bytes, 0, bytes.Length);
+        }
+
         if (OperatingSystem.IsWindows())
             TryRestrictTokenFileAcl(TokenFilePath);
     }

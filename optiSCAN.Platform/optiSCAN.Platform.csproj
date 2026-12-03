@@ -8,6 +8,10 @@
     <AssemblyName>optiSCAN.Platform</AssemblyName>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(_IsPublishing)' != 'true' And '$(OptiscanShipping)' != 'true'">
+    <DefineConstants>$(DefineConstants);OPTISCAN_TEST_HOOKS</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="optiSCAN.Engine" />
     <InternalsVisibleTo Include="optiSCAN.Tests" />

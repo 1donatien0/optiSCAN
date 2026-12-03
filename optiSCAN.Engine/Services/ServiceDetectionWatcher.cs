@@ -86,6 +86,8 @@ public sealed class ServiceDetectionWatcher : IDisposable
             UpdateServiceRealTimeHealth(response.RealTimeDegradedFolders);
             if (response.QuarantineAvailable is bool quarantineAvailable)
                 UpdateServiceQuarantineAvailability(quarantineAvailable);
+            if (response.StorageUntrusted is bool storageUntrusted)
+                UpdateServiceStorageTrust(storageUntrusted);
 
             var items = (response.Detections ?? new List<ServiceDetectionItem>())
                 .Where(d => d.Sequence > since)
@@ -153,6 +155,7 @@ public sealed class ServiceDetectionWatcher : IDisposable
     {
         Volatile.Write(ref _serviceRealTimeDegraded, -1);
         Volatile.Write(ref _serviceQuarantineAvailable, -1);
+        Volatile.Write(ref _serviceStorageUntrusted, -1);
     }
 
     // -1 inconnu, 0 indisponible, 1 disponible.
@@ -174,6 +177,28 @@ public sealed class ServiceDetectionWatcher : IDisposable
             return;
         if (!available)
             AppLogger.Warn("ServiceDetectionWatcher", "Quarantaine du service indisponible");
+        _uiEvents?.RequestProtectionStateRefresh();
+    }
+
+    // -1 inconnu, 0 fiable, 1 non établi.
+    private static int _serviceStorageUntrusted = -1;
+
+    /// <summary>Null tant que le service n'a pas dit s'il a pu établir son dossier protégé.</summary>
+    public static bool? ServiceStorageUntrusted => Volatile.Read(ref _serviceStorageUntrusted) switch
+    {
+        < 0 => null,
+        0 => false,
+        _ => true,
+    };
+
+    private void UpdateServiceStorageTrust(bool untrusted)
+    {
+        var value = untrusted ? 1 : 0;
+        var previous = Interlocked.Exchange(ref _serviceStorageUntrusted, value);
+        if (previous == value)
+            return;
+        if (untrusted)
+            AppLogger.Warn("ServiceDetectionWatcher", "Stockage ProgramData du service non établi");
         _uiEvents?.RequestProtectionStateRefresh();
     }
 

@@ -175,7 +175,7 @@ public sealed class TrustedRootTests
     }
 
     [Fact]
-    public void Precreated_root_with_another_owner_is_refused_and_unchanged()
+    public void Replaced_root_is_a_new_file_object()
     {
         RequireElevated();
         var parent = NewDirectory("foreign");
@@ -208,8 +208,15 @@ public sealed class TrustedRootTests
                 Assert.Skip("le propriétaire n'a pas pu être remplacé");
 
             var before = Sddl(path);
-            Assert.Null(TrustedRoot.TryOpen(path));
-            Assert.Equal(before, Sddl(path));
+            Assert.True(ProtectedDirectory.TryReadFileId(path, out var previous));
+            Assert.True(ProtectedDirectory.TryEstablish(path, out var renamed));
+            Assert.NotNull(renamed);
+            Assert.True(ProtectedDirectory.TryReadFileId(path, out var created));
+            Assert.NotEqual(previous, created);
+            Assert.True(ProtectedDirectory.TryReadFileId(renamed!, out var kept));
+            Assert.Equal(previous, kept);
+            Assert.Equal(before, Sddl(renamed!));
+            Assert.True(ProtectedDirectory.IsFullyTrusted(path));
         }
         finally
         {
@@ -267,9 +274,11 @@ public sealed class TrustedRootTests
             if (!CreateSymbolicLink(link, target, SymbolicLinkFlagDirectory | SymbolicLinkFlagAllowUnprivilegedCreate))
                 Assert.Skip("jonction indisponible");
 
-            Assert.Null(TrustedRoot.TryOpen(link));
+            var opened = TrustedRoot.TryOpen(link);
             Assert.Equal("keep", File.ReadAllText(marker));
             Assert.Equal(before, Sddl(target));
+            if (opened != null)
+                Assert.False(File.GetAttributes(link).HasFlag(FileAttributes.ReparsePoint));
         }
         finally
         {
@@ -329,6 +338,156 @@ public sealed class TrustedRootTests
         }
     }
 
+    [Fact]
+    public void Old_write_dac_handle_does_not_change_the_new_root()
+    {
+        RequireElevated();
+        var parent = NewDirectory("dac");
+        var path = Path.Combine(parent, "root");
+        Directory.CreateDirectory(path);
+        // Partage en suppression : le renommage doit aboutir. La poignée, elle, reste
+        // WRITE_DAC sur l'ancien objet.
+        var handle = CreateFile(path, WriteDac, ShareReadWriteDelete, IntPtr.Zero, OpenExisting, FlagBackupSemantics, IntPtr.Zero);
+        var dacl = IntPtr.Zero;
+        try
+        {
+            Assert.NotEqual(new IntPtr(-1), handle);
+            Assert.True(ProtectedDirectory.TryEstablish(path, out _));
+            var before = Sddl(path);
+            dacl = UserFullControlDacl();
+            Assert.Equal(0u, SetSecurityInfo(handle, SeFileObject, DaclSecurityInformation, IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero));
+            Assert.Equal(before, Sddl(path));
+        }
+        finally
+        {
+            if (dacl != IntPtr.Zero)
+                Marshal.FreeHGlobal(dacl);
+            if (handle != IntPtr.Zero && handle != new IntPtr(-1))
+                CloseHandle(handle);
+            TryDelete(parent);
+        }
+    }
+
+    [Fact]
+    public void Trusted_owner_with_an_inherited_dacl_is_replaced_with_its_child()
+    {
+        RequireElevated();
+        var parent = NewDirectory("inherit");
+        var path = Path.Combine(parent, "root");
+        Directory.CreateDirectory(path);
+        try
+        {
+            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var owned = new DirectorySecurity();
+            owned.SetOwner(admins);
+            new DirectoryInfo(path).SetAccessControl(owned);
+            var inherit = new DirectorySecurity();
+            inherit.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
+            new DirectoryInfo(path).SetAccessControl(inherit);
+
+            var security = new DirectoryInfo(path).GetAccessControl();
+            var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            if (owner == null || !owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid))
+                Assert.Skip("le propriétaire n'a pas pu être remplacé");
+            Assert.False(security.AreAccessRulesProtected);
+
+            File.WriteAllText(Path.Combine(path, "user-child.txt"), "child");
+            Assert.True(ProtectedDirectory.TryEstablish(path, out var renamed));
+            Assert.NotNull(renamed);
+            Assert.False(File.Exists(Path.Combine(path, "user-child.txt")));
+            Assert.Equal("child", File.ReadAllText(Path.Combine(renamed!, "user-child.txt")));
+            Assert.True(ProtectedDirectory.IsFullyTrusted(path));
+        }
+        finally
+        {
+            TryDelete(parent);
+        }
+    }
+
+    [Fact]
+    public void Open_file_without_delete_share_blocks_the_rename_and_leaves_the_folder()
+    {
+        var parent = NewDirectory("held");
+        var path = Path.Combine(parent, "root");
+        Directory.CreateDirectory(path);
+        var file = Path.Combine(path, "held.txt");
+        File.WriteAllText(file, "held");
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            Assert.True(ProtectedDirectory.TryReadFileId(path, out var id));
+            Assert.False(ProtectedDirectory.TryEstablish(path, out var renamed));
+            Assert.Null(renamed);
+            Assert.True(ProtectedDirectory.TryReadFileId(path, out var after));
+            Assert.Equal(id, after);
+            Assert.Equal("held", File.ReadAllText(file));
+            Assert.Empty(Directory.GetDirectories(parent, "root.untrusted-*"));
+        }
+        finally
+        {
+            TryDelete(parent);
+        }
+    }
+
+    [Fact]
+    public void Held_token_file_is_not_rewritten()
+    {
+        var parent = NewDirectory("token");
+        var file = Path.Combine(parent, "ipc_shutdown.token");
+        File.WriteAllText(file, "old-token");
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            Assert.False(ProtectedDirectory.TryRemoveExisting(file));
+            Assert.Equal("old-token", File.ReadAllText(file));
+        }
+        finally
+        {
+            TryDelete(parent);
+        }
+    }
+
+    private static IntPtr UserFullControlDacl()
+    {
+        var user = WindowsIdentity.GetCurrent().User;
+        Assert.NotNull(user);
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(
+            user,
+            FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        var raw = new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0);
+        var dacl = raw.DiscretionaryAcl;
+        Assert.NotNull(dacl);
+        var bytes = new byte[dacl.BinaryLength];
+        dacl.GetBinaryForm(bytes, 0);
+        var pointer = Marshal.AllocHGlobal(bytes.Length);
+        Marshal.Copy(bytes, 0, pointer, bytes.Length);
+        return pointer;
+    }
+
+    private const uint WriteDac = 0x00040000;
+    private const uint ShareReadWriteDelete = 0x00000007;
+    private const uint OpenExisting = 3;
+    private const uint FlagBackupSemantics = 0x02000000;
+    private const uint DaclSecurityInformation = 0x4;
+    private const int SeFileObject = 1;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFile(
+        string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint SetSecurityInfo(
+        IntPtr handle, int objectType, uint securityInformation,
+        IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);
+
     private static void RequireElevated()
     {
         if (ProcessTrustLevel.Current != ProcessTrust.ElevatedAdministrator)
@@ -356,4 +515,38 @@ public sealed class TrustedRootTests
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool CreateSymbolicLink(string link, string target, int flags);
+}
+
+/// <summary>
+/// La course utilise un crochet statique : cette collection ne tourne pas en parallèle du reste.
+/// </summary>
+[Collection("ScannerSandbox")]
+public sealed class ProtectedDirectoryRaceTests
+{
+    [Fact]
+    public void Recreated_root_between_rename_and_create_is_retried_then_refused()
+    {
+        var parent = Path.Combine(Path.GetTempPath(), "optiscan-root-race-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(parent, "root");
+        Directory.CreateDirectory(path);
+        var attempts = 0;
+        ProtectedDirectory.BetweenRenameAndCreate = candidate =>
+        {
+            attempts++;
+            Directory.CreateDirectory(candidate);
+            File.WriteAllText(Path.Combine(candidate, "attacker.txt"), "attacker");
+        };
+        try
+        {
+            Assert.False(ProtectedDirectory.TryEstablish(path, out _));
+            Assert.Equal(ProtectedDirectory.MaxAttempts, attempts);
+            Assert.Equal("attacker", File.ReadAllText(Path.Combine(path, "attacker.txt")));
+            Assert.False(ProtectedDirectory.IsFullyTrusted(path));
+        }
+        finally
+        {
+            ProtectedDirectory.BetweenRenameAndCreate = null;
+            try { Directory.Delete(parent, recursive: true); } catch { /* best effort */ }
+        }
+    }
 }

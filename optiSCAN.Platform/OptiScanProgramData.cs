@@ -7,7 +7,10 @@ namespace optiSCAN.Platform;
 
 /// <summary>
 /// Dossier %ProgramData%\optiSCAN réservé à SYSTEM et aux administrateurs.
-/// Un dossier créé par un utilisateur, ou une jonction, est refusé ou repris.
+/// Une racine qui n'a pas déjà un propriétaire de confiance et une DACL protégée est
+/// renommée, puis recréée : elle n'a jamais été acceptée, donc elle ne contient pas
+/// de données d'optiSCAN. Une racine déjà reprise reste en place et son contenu est
+/// remis à plat.
 /// </summary>
 public static class OptiScanProgramData
 {
@@ -22,42 +25,54 @@ public static class OptiScanProgramData
 
     private static int _claimed;
 
+    /// <summary>
+    /// Vrai après un échec d'établissement dans ce processus. Le service le met dans
+    /// <c>storage_untrusted</c> : l'interface en intégrité moyenne ne voit pas l'échec elle-même.
+    /// </summary>
+    public static bool StorageUntrusted { get; private set; }
+
     public static bool EnsureTrusted()
     {
         try
         {
-            var path = DirectoryPath;
-            if (IsReparse(path) && !TryDeleteReparse(path))
-                return false;
-
-            Directory.CreateDirectory(path);
-            if (IsReparse(path))
-                return false;
-
             if (!OperatingSystem.IsWindows())
-                return false;
+                return FailStorage();
 
+            var path = DirectoryPath;
             // Déjà repris dans ce processus : ne pas réécrire la DACL à chaque appel,
             // chaque écriture repropage l'héritage à tout le contenu.
-            if (Volatile.Read(ref _claimed) == 1 && IsTrustedEntry(path, isDirectory: true))
+            if (Volatile.Read(ref _claimed) == 1
+                && ProtectedDirectory.IsFullyTrusted(path)
+                && IsTrustedEntry(path, isDirectory: true))
+            {
+                StorageUntrusted = false;
                 return true;
+            }
 
-            if (!TryClaim(path) && !IsTrustedEntry(path, isDirectory: true))
-                return false;
-            if (!IsTrustedEntry(path, isDirectory: true))
+            if (StorageUntrusted)
                 return false;
 
-            // Un fichier déposé avant la reprise garde son propriétaire, qui pourrait
-            // en réécrire la DACL : propriétaire et droits sont remis à plat.
-            if (!NormalizeChildren(path, depth: 0) || !IsTrustedEntry(path, isDirectory: true))
-                return false;
+            if (!ProtectedDirectory.TryEstablish(path, out _)
+                || !ProtectedDirectory.IsFullyTrusted(path)
+                || !NormalizeChildren(path, depth: 0)
+                || !IsTrustedEntry(path, isDirectory: true))
+                return FailStorage();
+
             Volatile.Write(ref _claimed, 1);
+            StorageUntrusted = false;
             return true;
         }
         catch (Exception ignored) when (!ignored.IsFatal())
         {
-            return false;
+            return FailStorage();
         }
+    }
+
+    private static bool FailStorage()
+    {
+        StorageUntrusted = true;
+        Volatile.Write(ref _claimed, 0);
+        return false;
     }
 
     public static bool IsTrustedOwner(string path)
@@ -398,53 +413,7 @@ public static class OptiScanProgramData
         }
     }
 
-    private static bool IsReparse(string path)
-    {
-        if (!File.Exists(path) && !Directory.Exists(path))
-            return false;
-        return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
-    }
-
-    private static bool TryClaim(string path)
-    {
-        try
-        {
-            EnablePrivilege("SeTakeOwnershipPrivilege");
-            EnablePrivilege("SeRestorePrivilege");
-
-            var info = new DirectoryInfo(path);
-            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-            var owned = info.GetAccessControl();
-            owned.SetOwner(IsSystem() ? system : admins);
-            info.SetAccessControl(owned);
-
-            var security = new DirectorySecurity();
-            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            security.AddAccessRule(new FileSystemAccessRule(
-                system,
-                FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                PropagationFlags.None,
-                AccessControlType.Allow));
-            security.AddAccessRule(new FileSystemAccessRule(
-                admins,
-                FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                PropagationFlags.None,
-                AccessControlType.Allow));
-            info.SetAccessControl(security);
-            return true;
-        }
-        catch (Exception ignored) when (!ignored.IsFatal())
-        {
-            return false;
-        }
-    }
-
     private static bool IsSystem() => ProcessTrustLevel.Current == ProcessTrust.System;
-
-    private static bool TryDeleteReparse(string path) => TryDeleteNoFollow(path);
 
     private const uint FileReadData = 0x0001;
     private const uint FileReadAttributes = 0x0080;
@@ -511,7 +480,7 @@ public static class OptiScanProgramData
     /// Supprime l'entrée elle-même par sa poignée : un lien est supprimé, jamais sa cible.
     /// Un fichier en lecture seule est supprimé aussi (indicateur ignoré).
     /// </summary>
-    private static bool TryDeleteNoFollow(string path)
+    internal static bool TryDeleteNoFollow(string path)
     {
         using var handle = CreateFile(
             path,

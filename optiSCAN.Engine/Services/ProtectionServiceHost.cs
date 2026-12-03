@@ -42,19 +42,23 @@ public sealed class ProtectionServiceHost : IDisposable
 
         // Copies d'analyse laissées par un arrêt brutal : supprimées avant toute nouvelle copie.
         ScanStaging.PurgeStale();
+        if (OptiScanProgramData.StorageUntrusted)
+        {
+            // Le tube doit quand même répondre : l'interface en intégrité moyenne ne voit
+            // l'échec que par storage_untrusted. Pas de politique ni de temps réel, le
+            // dossier n'est pas de confiance.
+            AppLogger.Warn("ProtectionServiceHost", "Stockage ProgramData non établi : protection non démarrée, le tube signale l'échec.");
+            StartPipe();
+            _pipeServer!.Start();
+            _started = true;
+            return;
+        }
+
         _container.ApplyHostPreferences();
         SystemTweaksService.RemoveDefenderHistoryTask();
         DefenderLegacyCleanup.TryRunOnceInBackground();
 
-        _pipeServer = new ProtectionPipeServer(
-            _container.Orchestrator,
-            onShutdown: _onShutdownRequested,
-            serviceQuarantine: _container.Quarantine,
-            realTimeDegradedFolders: () => _container.RealTimeProtection.IsEnabled
-                ? _container.RealTimeProtection.DegradedFolderCount
-                : null,
-            // Client : le fournisseur AMSI, enregistré par l'installeur avec le service.
-            enableScanBuffer: true);
+        StartPipe();
         // Le service n'a personne à qui l'afficher : il journalise, les sessions le relèvent.
         _container.RealTimeProtection.HealthChanged += (_, _) =>
         {
@@ -64,12 +68,25 @@ public sealed class ProtectionServiceHost : IDisposable
             else
                 AppLogger.Info("ProtectionServiceHost", "Temps réel : surveillance complète rétablie");
         };
-        _pipeServer.Start();
+        _pipeServer!.Start();
 
         _retentionTimer = new System.Threading.Timer(_ => ApplyQuarantineRetention(), null, RetentionFirstRun, RetentionPeriod);
 
         _started = true;
         AppLogger.Info("ProtectionServiceHost", "Hôte de protection système démarré");
+    }
+
+    private void StartPipe()
+    {
+        _pipeServer = new ProtectionPipeServer(
+            _container.Orchestrator,
+            onShutdown: _onShutdownRequested,
+            serviceQuarantine: _container.Quarantine,
+            realTimeDegradedFolders: () => _container.RealTimeProtection.IsEnabled
+                ? _container.RealTimeProtection.DegradedFolderCount
+                : null,
+            // Client : le fournisseur AMSI, enregistré par l'installeur avec le service.
+            enableScanBuffer: true);
     }
 
     public async Task StopAsync()

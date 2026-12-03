@@ -74,9 +74,13 @@ internal static class Program
             return 4;
         }
 
-        if (!ServiceHostLock.TryAcquire())
+        // Échec fermé du dossier : pas de verrou dedans (il ne serait pas de confiance),
+        // mais l'hôte reste pour que le tube transmette storage_untrusted à l'interface.
+        if (!OptiScanProgramData.EnsureTrusted())
+            AppLogger.Warn("Host", "ProgramData non fiable : pas de verrou, le tube signale storage_untrusted");
+        else if (!ServiceHostLock.TryAcquire())
         {
-            AppLogger.Warn("Host", "Hôte de service refusé : verrou occupé ou ProgramData non fiable");
+            AppLogger.Warn("Host", "Hôte de service refusé : verrou occupé");
             return 5;
         }
 
