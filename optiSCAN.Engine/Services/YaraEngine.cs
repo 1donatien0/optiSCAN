@@ -40,14 +40,13 @@ namespace optiSCAN.Services
 
         /// <summary>
         /// <c>true</c> si <c>_compiled.yarc</c> existe, correspond aux .yar actuels et a été
-        /// produit par cette version de <c>yarac</c>. Un cache d'une version antérieure
-        /// est ignoré et recompilé.
+        /// produit par ce fichier <c>yarac</c>. Un autre binaire est ignoré et recompilé.
         /// </summary>
         public bool HasCompiled => YaraRulesCacheSupport.IsCompiledUpToDate(
-            _rulesDirectory, _compiledRulesPath, _compiledStampPath, CompilerVersion);
+            _rulesDirectory, _compiledRulesPath, _compiledStampPath, CompilerFingerprint);
 
-        private readonly Lazy<string> _compilerVersion;
-        private string CompilerVersion => _compilerVersion.Value;
+        private readonly Lazy<string> _compilerFingerprint;
+        private string CompilerFingerprint => _compilerFingerprint.Value;
 
         // ── Constructeur ─────────────────────────────────────────────────────────
 
@@ -64,7 +63,7 @@ namespace optiSCAN.Services
 
             _yaraExe = Path.Combine(resolvedYaraDir, $"yara{arch}.exe");
             _yaracExe = Path.Combine(resolvedYaraDir, $"yarac{arch}.exe");
-            _compilerVersion = new Lazy<string>(() => ReadCompilerVersion(_yaracExe));
+            _compilerFingerprint = new Lazy<string>(() => YaraRulesCacheSupport.CompilerFingerprint(_yaracExe));
 
             _rulesDirectory = YaraRulesLocation.ResolveWritable(rulesDir);
             _compiledRulesPath = Path.Combine(_rulesDirectory, "_compiled.yarc");
@@ -309,7 +308,7 @@ namespace optiSCAN.Services
                     try
                     {
                         Array.Sort(ruleFiles, StringComparer.OrdinalIgnoreCase);
-                        YaraRulesCacheSupport.WriteCompiledStamp(_compiledStampPath, ruleFiles, CompilerVersion);
+                        YaraRulesCacheSupport.WriteCompiledStamp(_compiledStampPath, ruleFiles, CompilerFingerprint);
                     }
                     catch (Exception stampEx) when (!stampEx.IsFatal())
                     {
@@ -819,41 +818,6 @@ namespace optiSCAN.Services
             }
 
             return matches;
-        }
-
-        /// <summary>Version <c>x.y.z</c> affichée par <c>yarac --version</c>, ou vide.</summary>
-        private static string ReadCompilerVersion(string yaracExe)
-        {
-            if (!File.Exists(yaracExe))
-                return string.Empty;
-            try
-            {
-                using var process = new Process
-                {
-                    StartInfo = new ProcessStartInfo
-                    {
-                        FileName = yaracExe,
-                        UseShellExecute = false,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        CreateNoWindow = true,
-                    },
-                };
-                process.StartInfo.ArgumentList.Add("--version");
-                process.Start();
-                var text = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
-                if (!process.WaitForExit(5000))
-                {
-                    try { process.Kill(entireProcessTree: true); } catch (Exception ignored) when (!ignored.IsFatal()) { }
-                    return string.Empty;
-                }
-                var match = Regex.Match(text, @"\d+\.\d+\.\d+");
-                return match.Success ? match.Value : string.Empty;
-            }
-            catch (Exception ignored) when (!ignored.IsFatal())
-            {
-                return string.Empty;
-            }
         }
 
         // ── Invalidation du cache compilé ─────────────────────────────────────────
