@@ -198,6 +198,14 @@ public sealed class ProtectionPipeResponse
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? StorageUntrusted { get; set; }
 
+    /// <summary>
+    /// Vrai si le débit AMSI du service est saturé. Null : service plus ancien.
+    /// L'ajout ne change pas la version du protocole. Ce n'est pas une détection.
+    /// </summary>
+    [JsonPropertyName("amsi_degraded")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? AmsiDegraded { get; set; }
+
     public static ProtectionPipeResponse SuccessClean() => new() { Ok = true, Clean = true };
 
     public static ProtectionPipeResponse Threat(string name, string? engine = null, bool incomplete = false) => new()

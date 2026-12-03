@@ -514,6 +514,11 @@ namespace optiSCAN.ViewModels
                 var storage = LocalizationService.GetString("Vm_StorageUntrusted");
                 detail = string.IsNullOrEmpty(detail) ? storage : detail + Environment.NewLine + storage;
             }
+            if (serviceActive && ServiceDetectionWatcher.ServiceAmsiDegraded == true)
+            {
+                var amsi = LocalizationService.GetString("Vm_AmsiDegraded");
+                detail = string.IsNullOrEmpty(detail) ? amsi : detail + Environment.NewLine + amsi;
+            }
             if (ElevatedSessionGuard.IsElevatedUserSession && TrustedRoot.ElevatedDirectory == null)
             {
                 var elevated = LocalizationService.GetString("Vm_ElevatedRootUnavailable");

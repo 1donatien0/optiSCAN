@@ -48,4 +48,18 @@ public sealed class ProtectionPipeContractsTests
         Assert.NotNull(roundTrip);
         Assert.True(roundTrip!.StorageUntrusted);
     }
+
+    [Fact]
+    public void Amsi_degraded_round_trips_as_its_own_field()
+    {
+        var response = new ProtectionPipeResponse { Ok = true, AmsiDegraded = true };
+
+        var json = JsonSerializer.Serialize(response, JsonOptions);
+        var roundTrip = JsonSerializer.Deserialize<ProtectionPipeResponse>(json, JsonOptions);
+
+        Assert.Contains("\"amsi_degraded\":true", json, StringComparison.Ordinal);
+        Assert.NotNull(roundTrip);
+        Assert.True(roundTrip!.AmsiDegraded);
+        Assert.Equal(ProtectionIdentifiers.ProtocolVersion, roundTrip.ProtocolVersion);
+    }
 }

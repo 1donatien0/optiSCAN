@@ -131,7 +131,6 @@ internal static class NamedPipeClientAccess
     /// </summary>
     internal static string GetClientAccount(NamedPipeServerStream pipe)
     {
-        const uint QueryLimitedInformation = 0x1000;
         const uint TokenQuery = 0x0008;
         if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var pid))
             return UnknownAccount;
@@ -158,6 +157,42 @@ internal static class NamedPipeClientAccess
         catch (Exception ignored) when (!ignored.IsFatal())
         {
             return UnknownAccount;
+        }
+        finally
+        {
+            CloseHandle(process);
+        }
+    }
+
+    /// <summary>
+    /// Processus à l'autre bout du tube. L'heure de création vient de <c>GetProcessTimes</c> :
+    /// un PID réutilisé ne reprend ni la place ni le blocage de l'ancien processus.
+    /// Si l'heure est illisible, la clé ne peut pas correspondre à une précédente.
+    /// </summary>
+    internal static AmsiClientProcess ReadClientProcess(NamedPipeServerStream pipe)
+    {
+        if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var pid) || !TryCreationTime(pid, out var created))
+            return new AmsiClientProcess(pid, DateTime.UtcNow.Ticks);
+        return new AmsiClientProcess(pid, created);
+    }
+
+    private static bool TryCreationTime(uint pid, out long created)
+    {
+        created = 0;
+        if (pid == 0)
+            return false;
+        if (pid == (uint)Environment.ProcessId)
+        {
+            created = System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime().ToFileTimeUtc();
+            return true;
+        }
+
+        var process = OpenProcess(QueryLimitedInformation, false, pid);
+        if (process == IntPtr.Zero)
+            return false;
+        try
+        {
+            return GetProcessTimes(process, out created, out _, out _, out _);
         }
         finally
         {
@@ -282,12 +317,17 @@ internal static class NamedPipeClientAccess
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint clientProcessId);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessTimes(
+        IntPtr process, out long creation, out long exit, out long kernel, out long user);
+
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool ImpersonateNamedPipeClient(SafePipeHandle hNamedPipe);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool RevertToSelf();
 
+    private const uint QueryLimitedInformation = 0x1000;
     private const int TokenElevationClass = 20;
 
     [StructLayout(LayoutKind.Sequential)]

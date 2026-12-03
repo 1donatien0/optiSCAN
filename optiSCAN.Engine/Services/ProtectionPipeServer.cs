@@ -48,8 +48,8 @@ public sealed class ProtectionPipeServer : IDisposable
     private readonly ServiceQuarantineAdmin? _quarantineAdmin;
     private readonly bool _scanPathEnabled;
     private readonly bool _scanBufferEnabled;
-    private readonly IpcScanRateLimiter _bufferRateLimiter = new(maxPerMinute: 1200, maxConcurrent: 6);
-    private readonly Dictionary<string, IpcScanRateLimiter> _bufferLimitersByAccount = new(StringComparer.Ordinal);
+    private readonly AmsiScanAdmission _amsi = new();
+    private long _amsiDegradedUntilTicks;
     private readonly Dictionary<string, (DateTime At, ProtectionPipeResponse Response)> _bufferCache = new(StringComparer.Ordinal);
     private readonly ServiceDetectionLog? _detections;
     private readonly Func<int?>? _realTimeDegradedFolders;
@@ -170,8 +170,8 @@ public sealed class ProtectionPipeServer : IDisposable
             var account = NamedPipeClientAccess.GetClientAccount(accepted);
             if (!TryReserveClientSlot(account))
             {
-                // Ce compte occupe déjà ses places : refus immédiat, sans lire sa requête.
-                // Les autres comptes (et le service lui-même) gardent les leurs.
+                // Au-delà des places d'analyse et de leur marge : la requête est lue.
+                // Un scan_buffer de ce compte est bloqué, pas laissé passer.
                 inflight.Add(RejectBusyAsync(accepted, ct));
             }
             else
@@ -201,15 +201,31 @@ public sealed class ProtectionPipeServer : IDisposable
         }
     }
 
-    private static async Task RejectBusyAsync(NamedPipeServerStream pipe, CancellationToken ct)
+    private async Task RejectBusyAsync(NamedPipeServerStream pipe, CancellationToken ct)
     {
         try
         {
-            var busy = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(
-                ProtectionPipeResponse.Error("Trop de requêtes simultanées pour ce compte"), JsonOptions));
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(1));
-            await pipe.WriteAsync(busy, deadline.Token).ConfigureAwait(false);
+            ProtectionPipeResponse response;
+            try
+            {
+                var text = await ProtectionPipeJsonFraming.ReadJsonPayloadAsync(pipe, deadline.Token).ConfigureAwait(false);
+                var request = JsonSerializer.Deserialize<ProtectionPipeRequest>(text, JsonOptions);
+                // Le compte tient déjà toutes ses connexions : son scan_buffer est bloqué.
+                // Une autre opération (statut, politique) reste une erreur, pas une menace.
+                response = request?.Operation == ProtectionPipeOperations.ScanBuffer
+                    ? NoteAmsiRateLimit()
+                    : ProtectionPipeResponse.Error("Trop de requêtes simultanées pour ce compte");
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                response = ProtectionPipeResponse.Error("Trop de requêtes simultanées pour ce compte");
+                AppLogger.Debug("ProtectionPipeServer", "Refus client occupé : " + ex.Message);
+            }
+
+            var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(response, JsonOptions));
+            await pipe.WriteAsync(bytes, deadline.Token).ConfigureAwait(false);
             await WaitForClientReadAsync(pipe, deadline.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (!ex.IsFatal())
@@ -222,12 +238,18 @@ public sealed class ProtectionPipeServer : IDisposable
         }
     }
 
-    /// <summary>Places d'écoute au total ; chaque compte n'en prend que <see cref="MaxConcurrentPerAccount"/>.</summary>
-    internal const int MaxConcurrentClients = 16;
+    /// <summary>
+    /// Places d'écoute au total. Deux comptes peuvent chacun tenir leurs places d'analyse
+    /// et la marge qui porte le verdict ; l'interface et l'hôte s'y ajoutent.
+    /// </summary>
+    internal const int MaxConcurrentClients = MaxConcurrentPerAccount * 2 + 8;
 
-    /// <summary>Un compte (hors SYSTEM) ne peut occuper que ces places à la fois.</summary>
-    // 4 : plusieurs processus du même compte (PowerShell, hôtes de scripts) consultent AMSI en parallèle.
-    internal const int MaxConcurrentPerAccount = 4;
+    /// <summary>
+    /// Connexions d'un compte : les places d'analyse (3 partagées et 8 réservées)
+    /// plus une marge pour rendre le verdict sans rejeter la requête avant de la lire.
+    /// </summary>
+    internal const int MaxConcurrentPerAccount =
+        AmsiScanAdmission.SharedPerAccount + AmsiScanAdmission.ReservedProcessesPerAccount + AmsiScanAdmission.VerdictConnections;
 
     private readonly Dictionary<string, int> _slotsByAccount = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IpcScanRateLimiter> _limitersByAccount = new(StringComparer.Ordinal);
@@ -386,6 +408,7 @@ public sealed class ProtectionPipeServer : IDisposable
                     Clean = true,
                     Message = $"clam={_orchestrator.IsClamAvAvailable};yara={_orchestrator.IsYaraAvailable}",
                     StorageUntrusted = ReportStorage(),
+                    AmsiDegraded = AmsiDegradedNow(),
                 };
 
             case ProtectionPipeOperations.Shutdown:
@@ -423,7 +446,7 @@ public sealed class ProtectionPipeServer : IDisposable
                     return ProtectionPipeResponse.Error("Buffer vide");
                 if (request.BufferBase64.Length > MaxScanBufferBase64Length)
                     return ProtectionPipeResponse.Error("Buffer trop volumineux");
-                return ScanBufferRequest(account, request.BufferBase64, request.ContentName);
+                return ScanBufferRequest(account, NamedPipeClientAccess.ReadClientProcess(pipe), request.BufferBase64, request.ContentName);
 
             case ProtectionPipeOperations.RecentDetections:
             {
@@ -444,6 +467,7 @@ public sealed class ProtectionPipeServer : IDisposable
                     RealTimeDegradedFolders = degraded,
                     QuarantineAvailable = _quarantineAdmin?.IsAvailable,
                     StorageUntrusted = ReportStorage(),
+                    AmsiDegraded = AmsiDegradedNow(),
                 };
             }
 
@@ -546,12 +570,19 @@ public sealed class ProtectionPipeServer : IDisposable
         return ProtectionPipeResponse.SuccessClean();
     }
 
+    /// <summary>Point d'entrée des tests : le tube réel passe par <see cref="ScanBufferRequest"/>.</summary>
+    internal ProtectionPipeResponse SubmitScanBuffer(string account, AmsiClientProcess process, byte[] bytes, string? contentName) =>
+        ScanBufferRequest(account, process, Convert.ToBase64String(bytes), contentName);
+
+    internal AmsiScanAdmission BufferAdmission => _amsi;
+
     /// <summary>
     /// Analyse d'un contenu transmis par le fournisseur AMSI. Un résultat récent pour le même
-    /// contenu est rendu sans nouvelle analyse (PowerShell soumet souvent les mêmes blocs).
-    /// Toute erreur rend <c>ok=false</c> : le fournisseur laisse alors passer le contenu.
+    /// contenu est rendu sans nouvelle analyse, et ne consomme pas de place.
+    /// Une erreur rend <c>ok=false</c> : le fournisseur laisse passer. Un blocage de débit
+    /// du compte lui-même rend <c>AMSI.RateLimit</c>, jamais mis en cache ni journalisé comme menace.
     /// </summary>
-    private ProtectionPipeResponse ScanBufferRequest(string account, string bufferBase64, string? contentName)
+    private ProtectionPipeResponse ScanBufferRequest(string account, AmsiClientProcess process, string bufferBase64, string? contentName)
     {
         byte[] bytes;
         try { bytes = Convert.FromBase64String(bufferBase64); }
@@ -567,27 +598,39 @@ public sealed class ProtectionPipeServer : IDisposable
         if (TryGetCachedBufferResult(key, out var cached))
             return cached;
 
-        var exempt = account is NamedPipeClientAccess.SystemAccount or NamedPipeClientAccess.SelfAccount;
-        IDisposable? accountLease = null;
-        if (!exempt && !BufferLimiterFor(account).TryEnter(out accountLease))
-            return ProtectionPipeResponse.Error("Limite de débit atteinte");
-
-        using (accountLease)
+        var admission = _amsi.TryAcquire(account, process, AmsiScanAdmission.SlotWait, out var lease);
+        if (admission == AmsiAdmission.OwnAccount)
+            return NoteAmsiRateLimit();
+        if (admission != AmsiAdmission.Admitted)
         {
-            if (!_bufferRateLimiter.TryEnter(out var lease))
-                return ProtectionPipeResponse.Error("Limite de débit atteinte");
+            NoteAmsiDegraded();
+            return ProtectionPipeResponse.Error("Limite de débit atteinte");
+        }
 
-            using (lease)
-            {
-                var response = ScanBuffer(bytes, name);
-                if (response.Ok && !response.Incomplete)
-                    StoreBufferResult(key, response);
-                if (response.Ok && !response.Clean)
-                    AppLogger.Warn("ProtectionPipeServer", "AMSI : contenu bloqué (" + response.ThreatName + ", " + name + ", compte " + account + ")");
-                return response;
-            }
+        using (lease)
+        {
+            var response = ScanBuffer(bytes, name);
+            if (response.Ok && !response.Incomplete && !IsAmsiRateLimit(response))
+                StoreBufferResult(key, response);
+            if (response.Ok && !response.Clean && !IsAmsiRateLimit(response))
+                AppLogger.Warn("ProtectionPipeServer", "AMSI : contenu bloqué (" + response.ThreatName + ", " + name + ", compte " + account + ")");
+            return response;
         }
     }
+
+    private static bool IsAmsiRateLimit(ProtectionPipeResponse response) =>
+        response.ThreatName == AmsiScanAdmission.RateLimitThreatName;
+
+    private ProtectionPipeResponse NoteAmsiRateLimit()
+    {
+        NoteAmsiDegraded();
+        return ProtectionPipeResponse.Threat(AmsiScanAdmission.RateLimitThreatName);
+    }
+
+    private void NoteAmsiDegraded() =>
+        Volatile.Write(ref _amsiDegradedUntilTicks, DateTime.UtcNow.Ticks + TimeSpan.TicksPerMinute);
+
+    private bool AmsiDegradedNow() => DateTime.UtcNow.Ticks < Volatile.Read(ref _amsiDegradedUntilTicks);
 
     /// <summary>
     /// PowerShell et les hôtes de scripts soumettent leur texte en UTF-16LE. Les signatures ClamAV
@@ -666,21 +709,6 @@ public sealed class ProtectionPipeServer : IDisposable
                     _bufferCache.Clear();
             }
             _bufferCache[key] = (DateTime.UtcNow, response);
-        }
-    }
-
-    /// <summary>Débit AMSI par compte : PowerShell soumet un bloc par commande.</summary>
-    private IpcScanRateLimiter BufferLimiterFor(string account)
-    {
-        lock (_bufferLimitersByAccount)
-        {
-            if (!_bufferLimitersByAccount.TryGetValue(account, out var limiter))
-            {
-                limiter = new IpcScanRateLimiter(maxPerMinute: 600, maxConcurrent: 3);
-                _bufferLimitersByAccount[account] = limiter;
-            }
-
-            return limiter;
         }
     }
 

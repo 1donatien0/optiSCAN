@@ -116,6 +116,59 @@ public sealed class AmsiScanBufferTests
         Assert.Same(ascii, ProtectionPipeServer.NormalizeAmsiText(ascii));
     }
 
+    [Fact]
+    public void Rate_limit_is_not_cached_and_is_not_a_detection()
+    {
+        var yara = new MarkerYara();
+        var log = new ServiceDetectionLog(storePath: null);
+        var server = new ProtectionPipeServer(
+            new ScanOrchestrator(new CleanClam(), yara),
+            "optiSCAN_AmsiRate_" + Guid.NewGuid().ToString("N"),
+            detections: log,
+            enableScanBuffer: true);
+        var held = HoldAccount(server.BufferAdmission, "S-1-5-21-9-9-9-1");
+        try
+        {
+            var payload = Encoding.UTF8.GetBytes("Get-Date");
+            var blocked = server.SubmitScanBuffer(
+                "S-1-5-21-9-9-9-1", new AmsiClientProcess(90, 1), payload, "amsi_content.ps1");
+            Assert.True(blocked.Ok);
+            Assert.False(blocked.Clean);
+            Assert.Equal(AmsiScanAdmission.RateLimitThreatName, blocked.ThreatName);
+            Assert.Equal(0, yara.Calls);
+            Assert.Equal(0, log.LatestSequence);
+
+            var other = server.SubmitScanBuffer(
+                "S-1-5-21-9-9-9-2", new AmsiClientProcess(91, 1), payload, "amsi_content.ps1");
+            Assert.True(other.Ok, other.Message);
+            Assert.True(other.Clean);
+            Assert.Equal(1, yara.Calls);
+            Assert.Equal(0, log.LatestSequence);
+        }
+        finally
+        {
+            foreach (var lease in held)
+                lease.Dispose();
+        }
+    }
+
+    private static List<IDisposable> HoldAccount(AmsiScanAdmission admission, string account)
+    {
+        var held = new List<IDisposable>();
+        for (var i = 0; i < AmsiScanAdmission.ReservedProcessesPerAccount; i++)
+        {
+            var process = new AmsiClientProcess((uint)(10 + i), 1);
+            Assert.Equal(AmsiAdmission.Admitted, admission.TryAcquire(account, process, TimeSpan.Zero, out var reserved));
+            held.Add(reserved!);
+            if (i >= AmsiScanAdmission.SharedPerAccount)
+                continue;
+            Assert.Equal(AmsiAdmission.Admitted, admission.TryAcquire(account, process, TimeSpan.Zero, out var shared));
+            held.Add(shared!);
+        }
+
+        return held;
+    }
+
     [Theory]
     [InlineData("amsi_content.ps1", "amsi_content.ps1")]
     [InlineData("x.vbs", "amsi_content.vbs")]

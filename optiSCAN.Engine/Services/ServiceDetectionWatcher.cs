@@ -88,6 +88,8 @@ public sealed class ServiceDetectionWatcher : IDisposable
                 UpdateServiceQuarantineAvailability(quarantineAvailable);
             if (response.StorageUntrusted is bool storageUntrusted)
                 UpdateServiceStorageTrust(storageUntrusted);
+            if (response.AmsiDegraded is bool amsiDegraded)
+                UpdateServiceAmsiDegraded(amsiDegraded);
 
             var items = (response.Detections ?? new List<ServiceDetectionItem>())
                 .Where(d => d.Sequence > since)
@@ -156,6 +158,7 @@ public sealed class ServiceDetectionWatcher : IDisposable
         Volatile.Write(ref _serviceRealTimeDegraded, -1);
         Volatile.Write(ref _serviceQuarantineAvailable, -1);
         Volatile.Write(ref _serviceStorageUntrusted, -1);
+        Volatile.Write(ref _serviceAmsiDegraded, -1);
     }
 
     // -1 inconnu, 0 indisponible, 1 disponible.
@@ -199,6 +202,26 @@ public sealed class ServiceDetectionWatcher : IDisposable
             return;
         if (untrusted)
             AppLogger.Warn("ServiceDetectionWatcher", "Stockage ProgramData du service non établi");
+        _uiEvents?.RequestProtectionStateRefresh();
+    }
+
+    // -1 inconnu, 0 non saturé, 1 saturé.
+    private static int _serviceAmsiDegraded = -1;
+
+    /// <summary>Null tant que le service n'a pas dit si sa couche AMSI est saturée.</summary>
+    public static bool? ServiceAmsiDegraded => Volatile.Read(ref _serviceAmsiDegraded) switch
+    {
+        < 0 => null,
+        0 => false,
+        _ => true,
+    };
+
+    private void UpdateServiceAmsiDegraded(bool degraded)
+    {
+        var value = degraded ? 1 : 0;
+        var previous = Interlocked.Exchange(ref _serviceAmsiDegraded, value);
+        if (previous == value)
+            return;
         _uiEvents?.RequestProtectionStateRefresh();
     }
 
