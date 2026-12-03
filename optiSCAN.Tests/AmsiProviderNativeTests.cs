@@ -155,11 +155,7 @@ public sealed class AmsiProviderNativeTests
             busy?.Dispose();
         }
 
-        var classify = NativeLibrary.TryGetExport(module, "OptiscanClassifyPipeBusy", out var classifyPtr)
-            ? Marshal.GetDelegateForFunctionPointer<ClassifyPipeBusyFn>(classifyPtr)
-            : null;
-        if (classify == null)
-            return; // DLL compilée avant ce correctif.
+        var classify = RequireExport<ClassifyPipeBusyFn>(module, "OptiscanClassifyPipeBusy");
 
         const uint ErrorFileNotFound = 2;
         const uint ErrorSemTimeout = 121;
@@ -172,8 +168,64 @@ public sealed class AmsiProviderNativeTests
         Assert.Equal(0, classify(0, ErrorFileNotFound));
     }
 
+    [Fact]
+    public void Running_service_and_untrusted_server_blocks_at_the_deadline()
+    {
+        var module = LoadProviderOrSkip();
+        if (module == IntPtr.Zero)
+            return;
+        var untrusted = RequireExport<ClassifyUntrustedFn>(module, "OptiscanClassifyUntrustedServer");
+        Assert.Equal(1, untrusted(1));
+        Assert.Equal(0, untrusted(0));
+    }
+
+    [Fact]
+    public void Running_service_and_missing_pipe_does_not_spin_then_fails_open()
+    {
+        var module = LoadProviderOrSkip();
+        if (module == IntPtr.Zero)
+            return;
+        var delay = RequireExport<RetryDelayFn>(module, "OptiscanPipeRetryDelayMs");
+        var classify = RequireExport<ClassifyPipeBusyFn>(module, "OptiscanClassifyPipeBusy");
+        const uint ErrorFileNotFound = 2;
+        const uint ErrorPathNotFound = 3;
+        var pause = delay(ErrorFileNotFound);
+        Assert.True(pause > 0, "un tube absent doit attendre avant de réessayer");
+        var calls = 0;
+        for (var elapsed = 0; elapsed < 3000; elapsed += pause)
+            calls++;
+        Assert.True(calls < 100, calls + " essais en 3 s");
+        Assert.Equal(pause, delay(ErrorPathNotFound));
+        Assert.Equal(0, classify(1, ErrorFileNotFound));
+        Assert.Equal(0, classify(1, ErrorPathNotFound));
+    }
+
+    private static IntPtr LoadProviderOrSkip()
+    {
+        if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
+            return IntPtr.Zero;
+        var dll = FindDll();
+        if (dll == null)
+            return IntPtr.Zero;
+        return NativeLibrary.Load(dll);
+    }
+
+    private static T RequireExport<T>(IntPtr module, string name) where T : Delegate
+    {
+        Assert.True(
+            NativeLibrary.TryGetExport(module, name, out var address),
+            "DLL ancienne : l'export " + name + " est absent. Recompilez optiSCAN.AmsiProvider.dll.");
+        return Marshal.GetDelegateForFunctionPointer<T>(address);
+    }
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int ClassifyPipeBusyFn(int serviceRunning, uint error);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ClassifyUntrustedFn(int serviceRunning);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int RetryDelayFn(uint error);
 
     /// <summary>Une instance du vrai nom de tube, déjà prise : WaitNamedPipe voit un tube occupé.</summary>
     private static IDisposable? HoldBusyProtectionPipe()

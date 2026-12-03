@@ -34,10 +34,11 @@ if (-not (Test-Path -LiteralPath $vswhere)) {
     exit 0
 }
 
-$msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+$msbuild = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
 if (-not $msbuild) {
-    if ($Require) { throw "MSBuild introuvable : Visual Studio (C++) requis pour le fournisseur AMSI." }
-    Write-Warning "MSBuild introuvable — build AMSI ignoré."
+    $missing = "Charge de travail « Développement Desktop en C++ » absente (Microsoft.VisualStudio.Component.VC.Tools.x86.x64). Installez-la pour compiler le fournisseur AMSI."
+    if ($Require) { throw $missing }
+    Write-Warning "$missing Build ignoré."
     exit 0
 }
 

@@ -158,7 +158,7 @@ bool IsTrustedServer(HANDLE pipe)
 bool Exchange(HANDLE pipe, HANDLE event, const std::string& jsonRequest, std::string& jsonResponse)
 {
     bool ok = false;
-    if (event != nullptr && IsTrustedServer(pipe))
+    if (event != nullptr)
     {
         DWORD mode = PIPE_READMODE_BYTE;
         SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr);
@@ -202,8 +202,6 @@ bool Exchange(HANDLE pipe, HANDLE event, const std::string& jsonRequest, std::st
     return ok;
 }
 
-} // namespace
-
 int ClassifyPipeBusy(int serviceRunning, unsigned long error)
 {
     if (!serviceRunning)
@@ -215,17 +213,34 @@ int ClassifyPipeBusy(int serviceRunning, unsigned long error)
     return 0;
 }
 
+int ClassifyUntrustedServer(int serviceRunning)
+{
+    return serviceRunning ? 1 : 0;
+}
+
+constexpr int kRetryPauseMs = 50;
+
+int PipeRetryDelayMs(unsigned long error)
+{
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+        return kRetryPauseMs;
+    return 0;
+}
+
 PipeFate ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonRequest, std::string& jsonResponse)
 {
     const bool serviceUp = ServiceIsRunning();
     const ULONGLONG deadline = GetTickCount64() + kIoTimeoutMs;
     DWORD lastError = ERROR_SUCCESS;
+    bool untrusted = false;
 
     for (;;)
     {
         const ULONGLONG now = GetTickCount64();
         if (serviceUp && now >= deadline)
-            return ClassifyPipeBusy(1, lastError) ? PipeFate::Block : PipeFate::FailOpen;
+            return (untrusted && ClassifyUntrustedServer(1)) || ClassifyPipeBusy(1, lastError)
+                ? PipeFate::Block
+                : PipeFate::FailOpen;
         const ULONGLONG left = deadline - now;
         const DWORD slice = serviceUp
             ? static_cast<DWORD>(left < kConnectTimeoutMs ? left : kConnectTimeoutMs)
@@ -237,6 +252,9 @@ PipeFate ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonReque
                 return PipeFate::FailOpen;
             if (GetTickCount64() >= deadline)
                 return ClassifyPipeBusy(1, lastError) ? PipeFate::Block : PipeFate::FailOpen;
+            const int pause = PipeRetryDelayMs(lastError);
+            if (pause > 0)
+                Sleep(static_cast<DWORD>(pause));
             continue;
         }
 
@@ -250,20 +268,38 @@ PipeFate ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonReque
             nullptr);
         if (pipe == INVALID_HANDLE_VALUE)
         {
-            const DWORD err = GetLastError();
-            if (!serviceUp || GetTickCount64() >= deadline)
-                return (!serviceUp || !ClassifyPipeBusy(1, err)) ? PipeFate::FailOpen : PipeFate::Block;
+            lastError = GetLastError();
+            if (!serviceUp)
+                return PipeFate::FailOpen;
+            if (GetTickCount64() >= deadline)
+                return ClassifyPipeBusy(1, lastError) ? PipeFate::Block : PipeFate::FailOpen;
+            const int pause = PipeRetryDelayMs(lastError);
+            if (pause > 0)
+                Sleep(static_cast<DWORD>(pause));
             continue;
         }
 
         HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        bool ok = false;
-        if (event != nullptr && IsTrustedServer(pipe))
-            ok = Exchange(pipe, event, jsonRequest, jsonResponse);
+        if (!IsTrustedServer(pipe))
+        {
+            // Service en cours, tube tenu par un autre processus : le vrai hôte peut revenir.
+            if (event != nullptr)
+                CloseHandle(event);
+            CloseHandle(pipe);
+            if (!ClassifyUntrustedServer(serviceUp ? 1 : 0))
+                return PipeFate::FailOpen;
+            untrusted = true;
+            if (GetTickCount64() >= deadline)
+                return PipeFate::Block;
+            Sleep(static_cast<DWORD>(kRetryPauseMs));
+            continue;
+        }
+
+        const bool ok = event != nullptr && Exchange(pipe, event, jsonRequest, jsonResponse);
         if (event != nullptr)
             CloseHandle(event);
         CloseHandle(pipe);
-        // Connecté : une erreur d'échange reste « non détecté ». Seul le tube occupé bloque.
+        // Serveur fiable : une erreur d'échange reste « non détecté ».
         return ok ? PipeFate::Ok : PipeFate::FailOpen;
     }
 }
@@ -273,4 +309,14 @@ PipeFate ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonReque
 extern "C" __declspec(dllexport) int OptiscanClassifyPipeBusy(int serviceRunning, unsigned long error)
 {
     return optiscan::ipc::ClassifyPipeBusy(serviceRunning, error);
+}
+
+extern "C" __declspec(dllexport) int OptiscanClassifyUntrustedServer(int serviceRunning)
+{
+    return optiscan::ipc::ClassifyUntrustedServer(serviceRunning);
+}
+
+extern "C" __declspec(dllexport) int OptiscanPipeRetryDelayMs(unsigned long error)
+{
+    return optiscan::ipc::PipeRetryDelayMs(error);
 }

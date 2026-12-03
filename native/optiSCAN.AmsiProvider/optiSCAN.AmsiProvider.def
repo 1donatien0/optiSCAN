@@ -5,3 +5,5 @@ EXPORTS
     DllRegisterServer   PRIVATE
     DllUnregisterServer PRIVATE
     OptiscanClassifyPipeBusy PRIVATE
+    OptiscanClassifyUntrustedServer PRIVATE
+    OptiscanPipeRetryDelayMs PRIVATE
