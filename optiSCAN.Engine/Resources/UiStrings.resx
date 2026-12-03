@@ -484,7 +484,7 @@ Il ne sera plus jamais analysé ni signalé. N'acceptez que si vous êtes certai
   <data name="Upd_WingetTimeout" xml:space="preserve"><value>winget n'a pas répondu en {0} min et a été arrêté.</value></data>
   <data name="Opt_BackupBeforeQuarantineSub" xml:space="preserve"><value>Conserve une copie chiffrée (32 Mo max. par fichier) dans %LocalAppData%\optiSCAN\SafetyBackups, gardée 30 jours (256 Mo au total) ; elle sert à restaurer si la quarantaine est illisible.</value></data>
   <data name="Opt_AggressiveSignatures" xml:space="preserve"><value>Mises à jour signatures renforcées</value></data>
-  <data name="Opt_AggressiveSignaturesSub" xml:space="preserve"><value>ClamAV toutes les 2 h et règles YARA toutes les 12 h (au lieu de 4 h / 24 h).</value></data>
+  <data name="Opt_AggressiveSignaturesSub" xml:space="preserve"><value>ClamAV toutes les 2 h (au lieu de 4 h). La revérification des règles YARA approuvées passe à 12 h (au lieu de 24 h) ; une publication plus récente attend une nouvelle version d'optiSCAN.</value></data>
   <data name="Main_GuardSession" xml:space="preserve"><value>Session de protection en arrière-plan active.</value></data>
   <data name="Remed_Step_Quarantine" xml:space="preserve"><value>Mettre en quarantaine le fichier suspect.</value></data>
   <data name="Remed_Step_NoRun" xml:space="preserve"><value>Ne pas exécuter à nouveau ce programme tant qu'il n'est pas analysé.</value></data>

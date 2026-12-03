@@ -32,7 +32,7 @@ It works alongside Microsoft Defender. It does not replace it.
 **Threat handling**
 - Encrypted quarantine (AES-256-GCM), with restore and delete.
 - One history of scans, detections, and cleanups, exportable as **HTML** and **PDF**.
-- Automatic updates of ClamAV signatures (every 4 hours) and YARA-Forge rules (every 24 hours).
+- Automatic ClamAV signature updates (every 4 hours, or every 2 hours in aggressive mode). YARA rules are the YARA-Forge release approved with this version of optiSCAN. The check (every 24 hours, or every 12 hours) only restores that package if it is missing. A newer publication is installed only with a new version of optiSCAN.
 
 **Tools**
 - **PC security score out of 100**, with "Fix" links: firewall, UAC, Windows Update, shares, protection.

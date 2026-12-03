@@ -43,7 +43,7 @@ optiSCAN is designed to **work alongside Windows Defender**, not to replace it.
 - "Scan with optiSCAN" in the File Explorer right-click menu
 - Risk score for every threat (critical, major, minor, informational)
 - Encrypted quarantine (AES-256-GCM), with restore and delete
-- Automatic signature and rule updates (ClamAV every 4 hours, YARA rules every 24 hours) after you download them once
+- Automatic ClamAV signature updates (every 4 hours, or every 2 hours in aggressive mode) after you download them once. YARA rules are the YARA-Forge release approved with this version of optiSCAN. The check (every 24 hours, or every 12 hours) only restores that package if it is missing. A newer publication is installed only with a new version of optiSCAN.
 - Optional real-time protection, automatic scan of USB drives and SD cards, scheduled daily scan
 - Scan history with PDF and HTML reports
 - Security score for your PC (firewall, UAC, Windows Update, shares) with one-click fixes
