@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using optiSCAN.Models;
+using optiSCAN.Platform;
 using optiSCAN.Services;
 using System.Text;
 using System.Text.Json;
@@ -83,6 +84,106 @@ public sealed class QuarantineManagerSecurityTests
     {
         // La garde évite que Path.GetFullPath ne lève sur une chaîne vide.
         Assert.False(QuarantineManager.IsSensitivePath(path));
+    }
+
+    [Fact]
+    public void Privileged_quarantine_reports_a_system32_binary_without_touching_it()
+    {
+        var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        var target = Path.Combine(system, "cmd.exe");
+        if (!File.Exists(target))
+            return;
+
+        var before = new FileInfo(target);
+        var length = before.Length;
+        var stamp = before.LastWriteTimeUtc;
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_sys32_" + Guid.NewGuid().ToString("N"));
+        var threat = new ThreatInfo
+        {
+            FilePath = target,
+            VirusName = "Win.Test.FalsePositive",
+            FileSize = length,
+            DetectedAt = DateTime.UtcNow,
+            Status = ThreatStatus.Detected,
+        };
+
+        try
+        {
+            var qm = new QuarantineManager(Path.Combine(root, "q"));
+            Assert.False(qm.Quarantine(threat, default, null, ProcessTrust.System));
+            Assert.Equal(ThreatStatus.Detected, threat.Status);
+            Assert.True(File.Exists(target));
+            var after = new FileInfo(target);
+            Assert.Equal(length, after.Length);
+            Assert.Equal(stamp, after.LastWriteTimeUtc);
+            Assert.Empty(qm.GetEntries());
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void Privileged_quarantine_leaves_a_microsoft_signed_copy_outside_sensitive_paths()
+    {
+        var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        var source = Path.Combine(system, "cmd.exe");
+        if (!File.Exists(source))
+            return;
+
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_msft_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var copy = Path.Combine(root, "cmd.exe");
+        try
+        {
+            File.Copy(source, copy);
+            Assert.True(MicrosoftBinarySignature.IsTrustedMicrosoftBinary(copy));
+            var qm = new QuarantineManager(Path.Combine(root, "q"));
+            var threat = new ThreatInfo
+            {
+                FilePath = copy,
+                VirusName = "Win.Test.FalsePositive",
+                FileSize = new FileInfo(copy).Length,
+                DetectedAt = DateTime.UtcNow,
+                Status = ThreatStatus.Detected,
+            };
+            Assert.False(qm.Quarantine(threat, default, null, ProcessTrust.ElevatedAdministrator));
+            Assert.Equal(ThreatStatus.Detected, threat.Status);
+            Assert.True(File.Exists(copy));
+            Assert.Empty(qm.GetEntries());
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void Privileged_quarantine_still_removes_an_unsigned_file()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_unsigned_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var sample = Path.Combine(root, "sample.bin");
+        try
+        {
+            File.WriteAllBytes(sample, [1, 2, 3, 4]);
+            var qm = new QuarantineManager(Path.Combine(root, "q"));
+            var threat = new ThreatInfo
+            {
+                FilePath = sample,
+                VirusName = "UnitTest",
+                FileSize = 4,
+                DetectedAt = DateTime.UtcNow,
+            };
+            Assert.True(qm.Quarantine(threat, default, null, ProcessTrust.System));
+            Assert.False(File.Exists(sample));
+            Assert.Equal(ThreatStatus.Quarantined, threat.Status);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
     }
 
     [Fact]

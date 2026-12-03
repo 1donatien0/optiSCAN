@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using optiSCAN.Models;
+using optiSCAN.Platform;
 using System.IO;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -288,7 +289,17 @@ namespace optiSCAN.Services
         int IThreatStore.QuarantineAll(IEnumerable<ThreatInfo> threats) => QuarantineAll(threats, default);
 
         public bool Quarantine(ThreatInfo threat, Guid sourceSessionId = default, string? expectedSha256 = null)
+            => Quarantine(threat, sourceSessionId, expectedSha256, ProcessTrustLevel.Current);
+
+        /// <summary>
+        /// Même opération, avec un niveau de confiance explicite. Les tests simulent SYSTEM
+        /// sans élever le processus.
+        /// </summary>
+        internal bool Quarantine(ThreatInfo threat, Guid sourceSessionId, string? expectedSha256, ProcessTrust trust)
         {
+            if (PrivilegedQuarantineRefused(threat, trust))
+                return false;
+
             if (!IsAvailable)
             {
                 AppLogger.Warn("QuarantineManager", $"Quarantaine indisponible, fichier laissé en place : {threat.FilePath}");
@@ -435,6 +446,31 @@ namespace optiSCAN.Services
                     source?.CancelDelete();
                 source?.Dispose();
             }
+        }
+
+        /// <summary>
+        /// SYSTEM et l'administrateur élevé ne déplacent pas un chemin sensible ni un binaire
+        /// signé par Microsoft. La menace reste détectée, le fichier reste en place.
+        /// </summary>
+        private static bool PrivilegedQuarantineRefused(ThreatInfo threat, ProcessTrust trust)
+        {
+            if (trust is not (ProcessTrust.System or ProcessTrust.ElevatedAdministrator))
+                return false;
+
+            var path = threat.FilePath ?? string.Empty;
+            if (IsSensitivePath(path))
+            {
+                AppLogger.Warn("QuarantineManager", "Quarantaine refusée, chemin sensible laissé en place : " + path);
+                return true;
+            }
+
+            if (MicrosoftBinarySignature.IsTrustedMicrosoftBinary(path))
+            {
+                AppLogger.Warn("QuarantineManager", "Quarantaine refusée, binaire signé par Microsoft laissé en place : " + path);
+                return true;
+            }
+
+            return false;
         }
 
         public int QuarantineAll(IEnumerable<ThreatInfo> threats, Guid sourceSessionId = default)
