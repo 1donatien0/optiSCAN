@@ -12,7 +12,7 @@ Les textes de licence sont installés avec le logiciel :
 
 | Composant | Version | Licence | Texte |
 |---|---|---|---|
-| ClamAV (`clamscan`, `clamd`, `freshclam`, `libclamav`, `libfreshclam`) | 1.4.6 | GNU GPL v2 | `clamav\x64\licenses\COPYING.txt` |
+| ClamAV (`clamscan`, `clamd`, `freshclam`, `libclamav`, `libfreshclam`) | 1.4.7 | GNU GPL v2 | `clamav\x64\licenses\COPYING.txt` |
 | libcurl | livré avec ClamAV | Licence curl (type MIT) | `clamav\x64\licenses\COPYING.curl` |
 | bzip2 | livré avec ClamAV | Licence bzip2 | `clamav\x64\licenses\COPYING.bzip2` |
 | PCRE2 | livré avec ClamAV | BSD-3-Clause | `clamav\x64\licenses\COPYING.pcre` |
@@ -30,7 +30,7 @@ Les textes de licence sont installés avec le logiciel :
 Le module UnRAR de l'archive ClamAV (`libclamunrar`, `libclamunrar_iface`) n'est pas livré : sa licence
 n'est pas libre. Sans lui, ClamAV n'ouvre pas les archives RAR ; le reste de l'analyse est inchangé.
 
-Le code source de ClamAV 1.4.6 est publié par Cisco-Talos : https://github.com/Cisco-Talos/clamav/tree/clamav-1.4.6
+Le code source de ClamAV 1.4.7 est publié par Cisco-Talos : https://github.com/Cisco-Talos/clamav/tree/clamav-1.4.7
 (archive : https://www.clamav.net/downloads). Sur demande écrite à l'auteur d'optiSCAN (voir le dépôt du projet),
 une copie du code source correspondant aux binaires ClamAV livrés est fournie pendant au moins trois ans,
 conformément à la GPLv2 (article 3).
