@@ -32,7 +32,8 @@ internal static partial class ClamdIsolation
         string arguments,
         string workingDirectory,
         bool network,
-        IReadOnlyList<string> writableDirectories)
+        IReadOnlyList<string> writableDirectories,
+        IReadOnlyList<string>? readableDirectories = null)
     {
         if (!File.Exists(exe))
             return null;
@@ -47,6 +48,14 @@ internal static partial class ClamdIsolation
             && !IsWindowsDirectory(exeDir)
             && !IsProgramFilesDirectory(exeDir))
             return null;
+
+        foreach (var dir in readableDirectories ?? Array.Empty<string>())
+        {
+            try { Directory.CreateDirectory(dir); }
+            catch (Exception ignored) when (!ignored.IsFatal()) { return null; }
+            if (!TryGrant(dir, readOnly: true))
+                return null;
+        }
 
         foreach (var dir in writableDirectories)
         {
@@ -438,17 +447,24 @@ internal static partial class ClamdIsolation
                     : FileSystemRights.Modify | FileSystemRights.DeleteSubdirectoriesAndFiles;
                 var info = new DirectoryInfo(directory);
                 var security = info.GetAccessControl();
-                if (HasInheritableAce(security, sid, rights))
-                    return true;
+                // Une lecture seule retire l'écriture déjà accordée : un ancien démarrage
+                // avait donné Modify sur la base de signatures.
+                var changed = readOnly && RemoveWriteAllowRules(security, sid);
+                if (!HasInheritableAce(security, sid, rights))
+                {
+                    // Écrire la DACL d'un dossier repropage l'héritage à tout son contenu :
+                    // seulement sur nos propres dossiers, et une seule fois.
+                    security.AddAccessRule(new FileSystemAccessRule(
+                        sid,
+                        rights,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                        PropagationFlags.None,
+                        AccessControlType.Allow));
+                    changed = true;
+                }
 
-                // Écrire la DACL d'un dossier repropage l'héritage à tout son contenu :
-                // seulement sur nos propres dossiers, et une seule fois.
-                security.AddAccessRule(new FileSystemAccessRule(
-                    sid,
-                    rights,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                    PropagationFlags.None,
-                    AccessControlType.Allow));
+                if (!changed)
+                    return true;
                 info.SetAccessControl(security);
                 return true;
             }
@@ -558,6 +574,29 @@ internal static partial class ClamdIsolation
         }
 
         return false;
+    }
+
+    private static bool RemoveWriteAllowRules(DirectorySecurity security, SecurityIdentifier sid)
+    {
+        const FileSystemRights write =
+            FileSystemRights.Write | FileSystemRights.Delete
+            | FileSystemRights.DeleteSubdirectoriesAndFiles
+            | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+        var rules = new List<FileSystemAccessRule>();
+        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, false, typeof(SecurityIdentifier)))
+            rules.Add(rule);
+
+        var removed = false;
+        foreach (var rule in rules)
+        {
+            if (rule.AccessControlType != AccessControlType.Allow || !sid.Equals(rule.IdentityReference))
+                continue;
+            if ((rule.FileSystemRights & write) == 0)
+                continue;
+            removed |= security.RemoveAccessRule(rule);
+        }
+
+        return removed;
     }
 
     private static bool TryGetContainerSid(out IntPtr sid)

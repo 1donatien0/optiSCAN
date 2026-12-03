@@ -17,6 +17,13 @@ namespace optiSCAN.Services
         /// <c>Arguments</c>) : .NET met les guillemets lui-même, sinon un profil
         /// « C:\Users\Jean Dupont » coupe le chemin en deux et clamd refuse de démarrer.
         /// </summary>
+        /// <summary>
+        /// clamd écrit son journal et son pid à côté de sa configuration. La base de signatures
+        /// n'est qu'en lecture : un clamd compromis ne peut pas y déposer un fichier.
+        /// </summary>
+        internal static (string[] Writable, string[] Readable) DaemonDirectories(string confDirectory, string databaseDirectory)
+            => (new[] { confDirectory }, new[] { databaseDirectory });
+
         internal static ProcessStartInfo BuildStartInfo(string clamdExe, string confPath)
         {
             var psi = new ProcessStartInfo
@@ -97,16 +104,14 @@ namespace optiSCAN.Services
 
                         var conf = ClamdConfSupport.GetConfPath();
                         var work = Path.GetDirectoryName(_clamdExe) ?? Environment.CurrentDirectory;
+                        var grants = DaemonDirectories(Path.GetDirectoryName(conf)!, _databaseDir);
                         _process = ClamdIsolation.Start(
                             _clamdExe,
                             "--config-file=\"" + conf + "\"",
                             work,
                             network: true,
-                            writableDirectories: new[]
-                            {
-                                Path.GetDirectoryName(conf)!,
-                                _databaseDir,
-                            });
+                            writableDirectories: grants.Writable,
+                            readableDirectories: grants.Readable);
                         var brokerExe = Environment.ProcessPath;
                         var allowed = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value;
                         if (_process == null || string.IsNullOrEmpty(brokerExe) || string.IsNullOrEmpty(allowed) || _pipeName == null)

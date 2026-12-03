@@ -19,4 +19,16 @@ public sealed class ClamdHostTests
         Assert.False(psi.UseShellExecute);
         Assert.Equal(@"C:\Program Files\optiSCAN\clamav\x64", psi.WorkingDirectory);
     }
+
+    [Fact]
+    public void Daemon_database_is_readable_and_not_writable()
+    {
+        var grants = ClamdHost.DaemonDirectories(
+            @"C:\ProgramData\optiSCAN\clamd",
+            @"C:\ProgramData\optiSCAN\clamav\database");
+
+        Assert.Equal(new[] { @"C:\ProgramData\optiSCAN\clamd" }, grants.Writable);
+        Assert.Equal(new[] { @"C:\ProgramData\optiSCAN\clamav\database" }, grants.Readable);
+        Assert.DoesNotContain(grants.Readable[0], grants.Writable);
+    }
 }
