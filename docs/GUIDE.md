@@ -454,7 +454,7 @@ La **version 2** ajoute aussi : note de **posture sécurité** (Accueil), **rép
 
 **Manuel** — `BtnManualUpdateSignatures_Click` enchaîne `FreshclamUpdater.UpdateAsync()` puis `YaraForgeUpdater.UpdateAsync()` (journal dans l’onglet Signatures).
 
-**Automatique** — À l’instanciation de `ServiceContainer.Default`, les minuteries sont armées : **ClamAV toutes les 4 h**, **vérification/mise à jour YARA-Forge toutes les 24 h**. La case **Mise à jour automatique des signatures** dans **Options** coupe ou réactive **les deux** services (`DisableAutoUpdate` / `EnableAutoUpdate`). Pour YARA-Forge, l'updater n'accepte que l'asset `yara-forge-rules-core.zip` de la release `20261026`, avec la taille et le SHA-256 approuvés localement ; l'URL et le digest de l'API GitHub doivent correspondre aussi. L'updater interroge cette release par son tag (`releases/tags/20261026`), jamais « latest » : une publication plus récente n'est pas installée tant qu'une mise à jour optiSCAN n'approuve pas son empreinte, et ne provoque plus d'erreur « vérification d'intégrité » (c'était le cas avant le 29 octobre 2026, dès que YARA-Forge publiait une nouvelle version).
+**Automatique** — À l’instanciation de `ServiceContainer.Default`, les minuteries sont armées : **ClamAV toutes les 4 h**, **revérification du paquet YARA-Forge approuvé toutes les 24 h**. La case **Mise à jour automatique des signatures** dans **Options** coupe ou réactive **les deux** services (`DisableAutoUpdate` / `EnableAutoUpdate`). Pour YARA-Forge, l'updater n'accepte que l'asset `yara-forge-rules-core.zip` de la release `20261026`, avec la taille et le SHA-256 approuvés localement ; l'URL et le digest de l'API GitHub doivent correspondre aussi. L'updater interroge cette release par son tag (`releases/tags/20261026`), jamais « latest » : une publication plus récente n'est pas installée tant qu'une mise à jour optiSCAN n'approuve pas son empreinte, et ne provoque plus d'erreur « vérification d'intégrité » (c'était le cas avant le 29 octobre 2026, dès que YARA-Forge publiait une nouvelle version).
 
 ### 4.7 Système d'exclusions
 
@@ -640,7 +640,7 @@ DÉMARRAGE (UI)
     ├─→ `App.OnStartup` → `InstallGlobalCrashHandlers()` puis `LocalizationService.Initialize()` (fr-FR / en-US : prefs, registre installateur)
     ├─→ `ThemeManager.Initialize()` (préférence `UserPreferences`)
     ├─→ `MainWindow` : `BindAllViewPanels` avant navigation sidebar ; `ServiceContainer.Default` (ClamAV, YARA, orchestrateur, MAJ, quarantaine, planif., logs, `AntivirusActions`, `ThreatLookup` → VM)
-    ├─→ Minuteries MAJ : freshclam **4 h**, règles YARA **24 h** (désactivables via Options)
+    ├─→ Minuteries MAJ : freshclam **4 h**, revérification du paquet YARA approuvé **24 h** (désactivables via Options)
     ├─→ `ScanViewModel.InitializeAsync` : versions, base, YARA, historique, quarantaine
     ├─→ Protection temps réel : état selon **Options** (`ServiceContainer.RealTimeProtection`)
     ├─→ Scan USB/SD : `ServiceContainer.RemovableDriveScan` si option activée
@@ -1025,7 +1025,7 @@ Revue du code (interface, moteur, service, installeur), branche `fix/bugs-2026-1
 - **FreshclamUpdater** — `EnsureConfExists()` : résolution automatique du conf manquant (`x64\` → parent → `x86` → génération) ; `ResolveDbDir()` : résolution intelligente du dossier de base de données selon la hiérarchie clamav
 - Correction CS0104 `CheckBox`/`Button` ambiguous — aliases `WpfCheckBox`/`WpfButton` dans `OptionsControl.xaml.cs`
 - **README aligné code** — navigation, quarantaine AES-GCM, pipeline clamscan + YARA, RTP / planificateur / packaging
-- **MAJ auto** — `ServiceContainer` arme freshclam (4 h) + YARA-Forge (24 h) ; Options coupe/réactive les deux
+- **MAJ auto** — `ServiceContainer` arme freshclam (4 h) + revérification du paquet YARA-Forge approuvé (24 h) ; Options coupe/réactive les deux
 
 ### Version 1 — services avancés
 
