@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using optiSCAN.Platform;
 using optiSCAN.Services;
 
 namespace optiSCAN.Tests;
@@ -135,7 +136,20 @@ public sealed class ClamAvDatabasePathsTests
         try
         {
             var resolved = ClamAvDatabasePaths.ResolveWritableDatabaseDir(binDir);
-            Assert.Equal(Path.GetFullPath(dbDir), resolved, ignoreCase: true);
+            if (ProcessTrustLevel.Current == ProcessTrust.ElevatedAdministrator)
+            {
+                var elevated = TrustedRoot.ElevatedDirectory;
+                Assert.NotNull(elevated);
+                Assert.Equal(
+                    Path.GetFullPath(Path.Combine(elevated, "clamav", "database")),
+                    Path.GetFullPath(resolved),
+                    ignoreCase: true);
+                Assert.True(File.Exists(Path.Combine(resolved, "main.cvd")));
+            }
+            else
+            {
+                Assert.Equal(Path.GetFullPath(dbDir), resolved, ignoreCase: true);
+            }
         }
         finally
         {
@@ -160,6 +174,18 @@ public sealed class ClamAvDatabasePathsTests
         {
             var engine = new ClamAvEngine(binDir, new NoExclusions());
             var first = engine.DatabaseDir;
+            if (ProcessTrustLevel.Current == ProcessTrust.ElevatedAdministrator)
+            {
+                var elevated = TrustedRoot.ElevatedDirectory;
+                Assert.NotNull(elevated);
+                Assert.Equal(
+                    Path.GetFullPath(Path.Combine(elevated, "clamav", "database")),
+                    Path.GetFullPath(first),
+                    ignoreCase: true);
+                Assert.Same(first, engine.DatabaseDir);
+                return;
+            }
+
             Assert.Equal(Path.GetFullPath(dbDir), first, ignoreCase: true);
 
             // Pas de nouveau dossier de test créé : le résultat gardé est rendu tel quel.

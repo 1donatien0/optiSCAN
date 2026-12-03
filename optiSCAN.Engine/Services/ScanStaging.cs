@@ -2,7 +2,6 @@
 using System.Collections.Concurrent;
 using System.IO;
 using System.Security.Cryptography;
-using System.Security.Principal;
 using optiSCAN.Platform;
 
 namespace optiSCAN.Services;
@@ -22,20 +21,31 @@ internal static class ScanStaging
     private const string FolderName = "scan-staging";
 
     /// <summary>
-    /// Sous SYSTEM : %ProgramData%\optiSCAN\scan-staging (SYSTEM et Administrateurs seulement).
-    /// Ailleurs (tests, hôte local) : dossier temporaire de l'utilisateur.
+    /// SYSTEM : %ProgramData%\optiSCAN\scan-staging.
+    /// Administrateur élevé : %ProgramData%\optiSCAN.Elevated\scan-staging.
+    /// Utilisateur : dossier temporaire du compte.
     /// </summary>
     internal static string Root
     {
         get
         {
-            if (IsSystem())
+            var trust = ProcessTrustLevel.Current;
+            var temp = Path.Combine(Path.GetTempPath(), "optiscan_" + FolderName);
+            if (trust == ProcessTrust.ElevatedAdministrator)
+            {
+                var elevated = TrustedRoot.ElevatedDirectory
+                    ?? throw new InvalidOperationException("La racine élevée protégée est indisponible.");
+                return SessionPaths.ScanStagingDirectory(trust, OptiScanProgramData.DirectoryPath, elevated, temp);
+            }
+
+            if (trust == ProcessTrust.System)
             {
                 if (!OptiScanProgramData.EnsureTrusted())
                     throw new InvalidOperationException("Le stockage sécurisé du scan SYSTEM est indisponible.");
-                return Path.Combine(OptiScanProgramData.DirectoryPath, FolderName);
+                return SessionPaths.ScanStagingDirectory(trust, OptiScanProgramData.DirectoryPath, OptiScanProgramData.DirectoryPath, temp);
             }
-            return Path.Combine(Path.GetTempPath(), "optiscan_" + FolderName);
+
+            return temp;
         }
     }
 
@@ -95,11 +105,22 @@ internal static class ScanStaging
         try
         {
             var root = rootOverride ?? Root;
+            if (PathReparse.IsNameSurrogate(root))
+            {
+                AppLogger.Warn("ScanStaging", "Nettoyage refusé : la racine est un point de réanalyse (" + root + ").");
+                return 0;
+            }
+
             if (!Directory.Exists(root))
                 return 0;
 
             var cutoff = DateTime.UtcNow - (olderThan ?? StaleAge);
-            foreach (var directory in Directory.EnumerateDirectories(root))
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = false,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+            };
+            foreach (var directory in Directory.EnumerateDirectories(root, "*", options))
             {
                 try
                 {
@@ -109,8 +130,13 @@ internal static class ScanStaging
                     var info = new DirectoryInfo(full);
                     if (info.CreationTimeUtc > cutoff || info.LastWriteTimeUtc > cutoff)
                         continue;
-                    // Un lien posé à la place d'un dossier de copie est retiré lui-même, sans
-                    // parcourir sa cible (Directory.Delete ne suit pas les points de réanalyse).
+                    if (PathReparse.IsNameSurrogate(full))
+                    {
+                        Directory.Delete(full, recursive: false);
+                        removed++;
+                        continue;
+                    }
+
                     Directory.Delete(full, recursive: true);
                     removed++;
                 }
@@ -271,19 +297,6 @@ internal static class ScanStaging
         try { Directory.Delete(directory, recursive: true); }
         catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Debug("ScanStaging", "Nettoyage : " + ex.Message); }
         finally { Unregister(directory); }
-    }
-
-    private static bool IsSystem()
-    {
-        try
-        {
-            using var identity = WindowsIdentity.GetCurrent();
-            return identity.IsSystem;
-        }
-        catch (Exception ignored) when (!ignored.IsFatal())
-        {
-            return false;
-        }
     }
 
     internal sealed class StagedFile : IDisposable

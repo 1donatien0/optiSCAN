@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.IO;
-using System.Security.Principal;
+using optiSCAN.Platform;
 
 namespace optiSCAN.Services
 {
@@ -33,7 +33,7 @@ namespace optiSCAN.Services
             foreach (var path in ScanTargets.QuickScanTargets())
                 TryAdd(folders, path);
 
-            if (IsSystemProcess())
+            if (ProcessTrustLevel.Current == ProcessTrust.System)
                 AddInteractiveUserFolders(folders);
 
             var excl = (exclusions ?? new DefaultExclusionSettingsAccessor()).Current;
@@ -41,19 +41,6 @@ namespace optiSCAN.Services
             return ScanTargets.RemoveNested(folders.Where(p => !excl.IsFolderExcluded(p)))
                 .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-        }
-
-        private static bool IsSystemProcess()
-        {
-            try
-            {
-                using var identity = WindowsIdentity.GetCurrent();
-                return identity.IsSystem;
-            }
-            catch (Exception ignored) when (!ignored.IsFatal())
-            {
-                return false;
-            }
         }
 
         /// <summary>

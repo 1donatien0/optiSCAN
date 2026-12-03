@@ -335,6 +335,9 @@ public static class OptiScanProgramData
         return known;
     }
 
+    internal static SecurityIdentifier? TryDeriveContainerSid(string containerName) =>
+        DeriveContainerSid(containerName);
+
     private static SecurityIdentifier? DeriveContainerSid(string containerName)
     {
         if (!OperatingSystem.IsWindows())
@@ -439,11 +442,7 @@ public static class OptiScanProgramData
         }
     }
 
-    private static bool IsSystem()
-    {
-        using var identity = WindowsIdentity.GetCurrent();
-        return identity.IsSystem;
-    }
+    private static bool IsSystem() => ProcessTrustLevel.Current == ProcessTrust.System;
 
     private static bool TryDeleteReparse(string path) => TryDeleteNoFollow(path);
 

@@ -13,7 +13,13 @@ public sealed class ScannerSandboxCollection;
 [Collection("ScannerSandbox")]
 public sealed class ScannerSandboxTests : IDisposable
 {
-    public void Dispose() => ScannerSandbox.OverrideRequired = null;
+    public ScannerSandboxTests() => ClamdIsolation.ConfineGrantsToTrustedRoot = false;
+
+    public void Dispose()
+    {
+        ScannerSandbox.OverrideRequired = null;
+        ClamdIsolation.ConfineGrantsToTrustedRoot = true;
+    }
 
     [Theory]
     [InlineData(new string[0], "\"C:\\t\\yara64.exe\"")]

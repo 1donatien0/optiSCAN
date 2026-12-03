@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.IO;
-using System.Security.Principal;
 using optiSCAN.Platform;
 
 namespace optiSCAN.Services
@@ -85,10 +84,23 @@ namespace optiSCAN.Services
         public static string ResolveWritableDatabaseDir(string clamavBinDir)
         {
             var preferred = ResolvePreferredDatabaseDir(clamavBinDir);
+            var trust = ProcessTrustLevel.Current;
 
-            if (IsSystemProcess() && OptiScanProgramData.EnsureTrusted())
+            if (trust == ProcessTrust.ElevatedAdministrator)
             {
-                var systemDb = Path.Combine(OptiScanProgramData.DirectoryPath, "clamav", "database");
+                var elevated = TrustedRoot.ElevatedDirectory
+                    ?? throw new InvalidOperationException("La racine élevée protégée est indisponible.");
+                var elevatedDb = SessionPaths.ClamAvDatabaseDirectory(
+                    trust, OptiScanProgramData.DirectoryPath, elevated, preferred);
+                Directory.CreateDirectory(elevatedDb);
+                TrySeedSignatureFiles(preferred, elevatedDb);
+                return elevatedDb;
+            }
+
+            if (trust == ProcessTrust.System && OptiScanProgramData.EnsureTrusted())
+            {
+                var systemDb = SessionPaths.ClamAvDatabaseDirectory(
+                    trust, OptiScanProgramData.DirectoryPath, OptiScanProgramData.DirectoryPath, preferred);
                 Directory.CreateDirectory(systemDb);
                 TrySeedSignatureFiles(preferred, systemDb);
                 return systemDb;
@@ -192,10 +204,5 @@ namespace optiSCAN.Services
             }
         }
 
-        private static bool IsSystemProcess()
-        {
-            using var identity = WindowsIdentity.GetCurrent();
-            return identity.IsSystem;
-        }
     }
 }

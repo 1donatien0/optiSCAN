@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-using System.Security.Principal;
+using optiSCAN.Platform;
 
 namespace optiSCAN.Services;
 
@@ -16,26 +16,7 @@ namespace optiSCAN.Services;
 /// </summary>
 public static class ElevatedSessionGuard
 {
-    private static readonly Lazy<bool> Cached = new(Compute);
-
     /// <summary>Vrai dans une instance élevée d'un compte utilisateur (hors SYSTEM).</summary>
-    public static bool IsElevatedUserSession => Cached.Value;
-
-    private static bool Compute()
-    {
-        if (!OperatingSystem.IsWindows())
-            return false;
-        try
-        {
-            using var identity = WindowsIdentity.GetCurrent();
-            if (identity.IsSystem)
-                return false;
-            // Avec UAC, le groupe Administrateurs n'est actif que dans un jeton élevé.
-            return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
-        }
-        catch (Exception ignored) when (!ignored.IsFatal())
-        {
-            return false;
-        }
-    }
+    public static bool IsElevatedUserSession =>
+        ProcessTrustLevel.Current == ProcessTrust.ElevatedAdministrator;
 }

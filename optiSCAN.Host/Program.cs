@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-using System.Security.Principal;
 using optiSCAN.Localization;
+using optiSCAN.Platform;
 using optiSCAN.Services;
 
 namespace optiSCAN.Host;
@@ -62,7 +62,7 @@ internal static class Program
             e.SetObserved();
         };
 
-        if (!IsSystem())
+        if (ProcessTrustLevel.Current != ProcessTrust.System)
         {
             AppLogger.Warn("Host", "Refus de --service-host : réservé au service Windows");
             return 3;
@@ -108,16 +108,4 @@ internal static class Program
         }
     }
 
-    private static bool IsSystem()
-    {
-        try
-        {
-            using var identity = WindowsIdentity.GetCurrent();
-            return identity.IsSystem;
-        }
-        catch (System.Security.SecurityException)
-        {
-            return false;
-        }
-    }
 }

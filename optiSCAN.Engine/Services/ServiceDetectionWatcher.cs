@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-using System.Security.Principal;
 using optiSCAN.Models;
 using optiSCAN.Platform;
 
@@ -46,7 +45,7 @@ public sealed class ServiceDetectionWatcher : IDisposable
 
     public void Start()
     {
-        if (_timer != null || IsSystem())
+        if (_timer != null || ProcessTrustLevel.Current == ProcessTrust.System)
             return;
         _timer = new System.Threading.Timer(_ => Poll(), null, TimeSpan.FromSeconds(5), Interval);
     }
@@ -191,19 +190,6 @@ public sealed class ServiceDetectionWatcher : IDisposable
     {
         using var client = new ProtectionPipeClient(timeout: TimeSpan.FromSeconds(5));
         return client.GetRecentDetectionsAsync(since).GetAwaiter().GetResult();
-    }
-
-    private static bool IsSystem()
-    {
-        try
-        {
-            using var identity = WindowsIdentity.GetCurrent();
-            return identity.IsSystem;
-        }
-        catch (Exception ignored) when (!ignored.IsFatal())
-        {
-            return false;
-        }
     }
 
     public void Dispose()

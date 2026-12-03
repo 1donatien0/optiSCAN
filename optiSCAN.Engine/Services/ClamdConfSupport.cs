@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.IO;
-using System.Security.Principal;
 using System.Text;
 using optiSCAN.Platform;
 
@@ -23,18 +22,20 @@ namespace optiSCAN.Services
 
         private static string RuntimeDirectory()
         {
-            if (IsSystemProcess() && OptiScanProgramData.EnsureTrusted())
-                return Path.Combine(OptiScanProgramData.DirectoryPath, "clamd");
+            var trust = ProcessTrustLevel.Current;
+            var local = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "optiSCAN");
+            if (trust == ProcessTrust.ElevatedAdministrator)
+            {
+                var elevated = TrustedRoot.ElevatedDirectory
+                    ?? throw new InvalidOperationException("La racine élevée protégée est indisponible.");
+                return SessionPaths.ClamdRuntimeDirectory(trust, OptiScanProgramData.DirectoryPath, elevated, local);
+            }
 
-            return Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "optiSCAN", "clamd");
-        }
+            if (trust == ProcessTrust.System && OptiScanProgramData.EnsureTrusted())
+                return SessionPaths.ClamdRuntimeDirectory(trust, OptiScanProgramData.DirectoryPath, OptiScanProgramData.DirectoryPath, local);
 
-        private static bool IsSystemProcess()
-        {
-            using var identity = WindowsIdentity.GetCurrent();
-            return identity.IsSystem;
+            return SessionPaths.ClamdRuntimeDirectory(ProcessTrust.User, OptiScanProgramData.DirectoryPath, OptiScanProgramData.DirectoryPath, local);
         }
 
         public static void EnsureConf(string databaseDir, int tcpPort, IEnumerable<string>? excludePatterns = null)

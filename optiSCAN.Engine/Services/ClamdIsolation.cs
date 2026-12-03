@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using optiSCAN.Platform;
 
 namespace optiSCAN.Services;
 
@@ -381,10 +382,20 @@ internal static partial class ClamdIsolation
         return false;
     }
 
+#if OPTISCAN_TEST_HOOKS
+    /// <summary>
+    /// Les tests de confinement accordent un dossier temporaire. La règle de racine reste active
+    /// dans l'application ; eux seuls la suspendent, et le contrôle des points de réanalyse demeure.
+    /// </summary>
+    internal static bool ConfineGrantsToTrustedRoot { get; set; } = true;
+#endif
+
     internal static bool TryGrantFile(string path)
     {
         try
         {
+            if (!AcceptsGrantTarget(path))
+                return false;
             if (!TryGetContainerSid(out var sidPtr))
                 return false;
             try
@@ -415,6 +426,8 @@ internal static partial class ClamdIsolation
     {
         try
         {
+            if (!AcceptsGrantTarget(directory))
+                return false;
             if (!TryGetContainerSid(out var sidPtr))
                 return false;
             try
@@ -447,6 +460,74 @@ internal static partial class ClamdIsolation
         catch (Exception ex) when (!ex.IsFatal())
         {
             AppLogger.Warn("ClamdIsolation", "ACL du conteneur refusée sur " + directory, ex);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// SYSTEM et l'administrateur élevé n'accordent le conteneur que sous leur racine de confiance
+    /// ou le dossier d'installation. Tout le monde refuse un chemin dont un composant est une jonction.
+    /// </summary>
+    private static bool AcceptsGrantTarget(string path)
+    {
+        if (PathReparse.ContainsNameSurrogate(path))
+        {
+            AppLogger.Warn("ClamdIsolation", "ACE refusée : point de réanalyse dans " + path);
+            return false;
+        }
+
+        if (!MustConfineGrant())
+            return true;
+
+        if (IsUnderTrustedRoot(path) || IsUnderInstall(path))
+            return true;
+
+        if (IsWindowsDirectory(path) || IsProgramFilesDirectory(path))
+            AppLogger.Debug("ClamdIsolation", "ACE non posée hors racine de confiance : " + path);
+        else
+            AppLogger.Warn("ClamdIsolation", "ACE refusée hors racine de confiance : " + path);
+        return false;
+    }
+
+    private static bool MustConfineGrant()
+    {
+        if (ProcessTrustLevel.Current == ProcessTrust.User)
+            return false;
+#if OPTISCAN_TEST_HOOKS
+        if (!ConfineGrantsToTrustedRoot)
+            return false;
+#endif
+        return true;
+    }
+
+    private static bool IsUnderTrustedRoot(string path)
+    {
+        var root = ProcessTrustLevel.Current switch
+        {
+            ProcessTrust.System => OptiScanProgramData.DirectoryPath,
+            ProcessTrust.ElevatedAdministrator => TrustedRoot.ElevatedDirectory,
+            _ => null,
+        };
+        return root != null && IsUnder(path, root);
+    }
+
+    private static bool IsUnderInstall(string path)
+    {
+        var install = AppInstallPaths.ProcessBaseDirectory;
+        return !string.IsNullOrEmpty(install) && IsUnder(path, install);
+    }
+
+    private static bool IsUnder(string path, string root)
+    {
+        try
+        {
+            var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var basePath = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return full.Equals(basePath, StringComparison.OrdinalIgnoreCase)
+                || full.StartsWith(basePath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (!ex.IsFatal())
+        {
             return false;
         }
     }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
 using System.IO;
-using System.Security.Principal;
 using System.Text;
 using optiSCAN.Platform;
 
@@ -336,20 +335,7 @@ internal abstract class ScannerProcess : IDisposable
 /// <summary>Quand et où les analyseurs sont confinés.</summary>
 internal static class ScannerSandbox
 {
-    private static readonly Lazy<bool> RunningAsSystem = new(() =>
-    {
-        if (!OperatingSystem.IsWindows())
-            return false;
-        try
-        {
-            using var identity = WindowsIdentity.GetCurrent();
-            return identity.IsSystem;
-        }
-        catch (System.Security.SecurityException)
-        {
-            return false;
-        }
-    });
+    private static bool RunningAsSystem => ProcessTrustLevel.Current == ProcessTrust.System;
 
     /// <summary>Remplace la détection du compte (tests).</summary>
     internal static bool? OverrideRequired { get; set; }
@@ -358,7 +344,7 @@ internal static class ScannerSandbox
     /// Vrai sous SYSTEM : les contenus analysés viennent d'autres comptes, un analyseur
     /// compromis ne doit pas obtenir les droits du service.
     /// </summary>
-    internal static bool IsRequired => OverrideRequired ?? RunningAsSystem.Value;
+    internal static bool IsRequired => OverrideRequired ?? RunningAsSystem;
 
     private const string WorkFolderName = "scanner-work";
 

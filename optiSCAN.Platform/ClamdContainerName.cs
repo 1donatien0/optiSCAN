@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Security.Cryptography;
-using System.Security.Principal;
 
 namespace optiSCAN.Platform;
 
@@ -33,23 +32,43 @@ public static class ClamdContainerName
             if (_current != null)
                 return _current;
 
+            var trust = ProcessTrustLevel.Current;
+            var local = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "optiSCAN");
             string directory;
-            if (IsSystem())
+            if (trust == ProcessTrust.System)
             {
                 if (!OptiScanProgramData.EnsureTrusted())
                     return null;
                 directory = OptiScanProgramData.DirectoryPath;
             }
+            else if (trust == ProcessTrust.ElevatedAdministrator)
+            {
+                var elevated = TrustedRoot.ElevatedDirectory;
+                if (elevated == null)
+                    return null;
+                directory = elevated;
+            }
             else
             {
-                directory = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "optiSCAN");
+                directory = local;
             }
 
+            directory = SessionPaths.ContainerDirectory(
+                trust,
+                OptiScanProgramData.DirectoryPath,
+                trust == ProcessTrust.ElevatedAdministrator ? directory : OptiScanProgramData.DirectoryPath,
+                local);
+
             var path = Path.Combine(directory, FileName);
-            var existing = ReadValid(path, requireTrusted: IsSystem());
+            var requireTrusted = trust != ProcessTrust.User;
+            var existing = ReadValid(path, requireTrusted);
             if (existing != null)
                 return _current = existing;
+
+            // Sous la racine élevée, un fichier déjà présent mais non fiable n'est pas écrasé.
+            if (trust == ProcessTrust.ElevatedAdministrator && File.Exists(path))
+                return null;
 
             try
             {
@@ -95,18 +114,4 @@ public static class ClamdContainerName
         }
     }
 
-    private static bool IsSystem()
-    {
-        if (!OperatingSystem.IsWindows())
-            return false;
-        try
-        {
-            using var identity = WindowsIdentity.GetCurrent();
-            return identity.IsSystem;
-        }
-        catch (Exception ignored) when (!ignored.IsFatal())
-        {
-            return false;
-        }
-    }
 }

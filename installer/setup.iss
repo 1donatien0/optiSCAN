@@ -209,6 +209,9 @@ Source: "..\scripts\add-defender-exclusions.ps1"; DestDir: "{app}\scripts"; Flag
 ; lui, est livré avec le service (voir plus haut).
 [Dirs]
 ; Propriétaire administrateur : un utilisateur ne peut pas préparer une jonction avant le service.
+; optiSCAN.Elevated n'est pas créé ici. Les ACE d'Inno s'ajouteraient à l'héritage de ProgramData,
+; qui donne des droits aux utilisateurs, et le contrôle de la DACL protégée échouerait.
+; Le code le crée au premier lancement élevé.
 Name: "{commonappdata}\optiSCAN"; Permissions: admins-full system-full
 
 [Icons]
@@ -479,6 +482,8 @@ begin
   // a confirmé la suppression, après le retrait du service.
   if DirExists(ExpandConstant('{commonappdata}\optiSCAN')) then
     DelTree(ExpandConstant('{commonappdata}\optiSCAN'), True, True, True);
+  if DirExists(ExpandConstant('{commonappdata}\optiSCAN.Elevated')) then
+    DelTree(ExpandConstant('{commonappdata}\optiSCAN.Elevated'), True, True, True);
   if DirExists(ExpandConstant('{sys}\config\systemprofile\AppData\Local\optiSCAN')) then
     DelTree(ExpandConstant('{sys}\config\systemprofile\AppData\Local\optiSCAN'), True, True, True);
   if DirExists(ExpandConstant('{localappdata}\optiSCAN')) then
@@ -506,6 +511,7 @@ begin
   begin
     HasData :=
       DirExists(ExpandConstant('{commonappdata}\optiSCAN')) or
+      DirExists(ExpandConstant('{commonappdata}\optiSCAN.Elevated')) or
       DirExists(ExpandConstant('{sys}\config\systemprofile\AppData\Local\optiSCAN')) or
       DirExists(ExpandConstant('{localappdata}\optiSCAN')) or
       DirExists(ExpandConstant('{userappdata}\optiSCAN'));
