@@ -385,7 +385,7 @@ public sealed class ProtectionPipeServer : IDisposable
                     Ok = true,
                     Clean = true,
                     Message = $"clam={_orchestrator.IsClamAvAvailable};yara={_orchestrator.IsYaraAvailable}",
-                    StorageUntrusted = OptiScanProgramData.StorageUntrusted,
+                    StorageUntrusted = ReportStorage(),
                 };
 
             case ProtectionPipeOperations.Shutdown:
@@ -443,7 +443,7 @@ public sealed class ProtectionPipeServer : IDisposable
                     LatestSequence = log.LatestSequence,
                     RealTimeDegradedFolders = degraded,
                     QuarantineAvailable = _quarantineAdmin?.IsAvailable,
-                    StorageUntrusted = OptiScanProgramData.StorageUntrusted,
+                    StorageUntrusted = ReportStorage(),
                 };
             }
 
@@ -475,6 +475,16 @@ public sealed class ProtectionPipeServer : IDisposable
             default:
                 return ProtectionPipeResponse.Error($"Opération inconnue : {request.Operation}");
         }
+    }
+
+    /// <summary>
+    /// Relit l'état du dossier. Un échec ancien est retenté ici : l'interface interroge
+    /// le tube sans relancer l'hôte SYSTEM.
+    /// </summary>
+    private static bool ReportStorage()
+    {
+        OptiScanProgramData.EnsureTrusted();
+        return OptiScanProgramData.StorageUntrusted;
     }
 
     private static ProtectionPipeResponse QuarantineUnavailable() =>

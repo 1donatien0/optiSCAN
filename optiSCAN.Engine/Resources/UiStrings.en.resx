@@ -722,7 +722,7 @@ Remove them? Files are not deleted, only the share is removed. Other devices wil
   <data name="YaraForge_IntegrityError" xml:space="preserve"><value>Downloaded package failed integrity verification (size or digest). Update cancelled.</value></data>
   <data name="Vm_QuarantineEmpty" xml:space="preserve"><value>No files in quarantine.</value></data>
   <data name="Vm_QuarantineUnavailable" xml:space="preserve"><value>Quarantine unavailable (encryption key not saved) — restart optiSCAN.</value></data>
-  <data name="Vm_StorageUntrusted" xml:space="preserve"><value>The service's protected folder is held by another program. Service quarantine is unavailable. Close that program, then restart the optiSCAN service. A renamed folder, if one exists, still holds the files and can be recovered by hand.</value></data>
+  <data name="Vm_StorageUntrusted" xml:space="preserve"><value>The service's protected folder is held by another program. Service quarantine is unavailable. The service retries on its own, first after one minute. Close the other program if it stays open. A renamed folder, if one exists, still holds the files and can be recovered by hand.</value></data>
   <data name="Vm_ElevatedRootUnavailable" xml:space="preserve"><value>The administrator mode's protected folder is held by another program. Close that program, then start optiSCAN again.</value></data>
   <data name="Vm_AutoQuarantineUnavailable" xml:space="preserve"><value>{0} — automatic quarantine not possible: quarantine unavailable.</value></data>
   <data name="Vm_QuarantineAllShown" xml:space="preserve"><value>All entries shown ({0:N0}).</value></data>

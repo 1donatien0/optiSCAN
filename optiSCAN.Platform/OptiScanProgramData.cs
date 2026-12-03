@@ -7,10 +7,10 @@ namespace optiSCAN.Platform;
 
 /// <summary>
 /// Dossier %ProgramData%\optiSCAN réservé à SYSTEM et aux administrateurs.
-/// Une racine qui n'a pas déjà un propriétaire de confiance et une DACL protégée est
-/// renommée, puis recréée : elle n'a jamais été acceptée, donc elle ne contient pas
-/// de données d'optiSCAN. Une racine déjà reprise reste en place et son contenu est
-/// remis à plat.
+/// Une racine qui n'est pas entièrement de confiance est renommée, puis recréée :
+/// elle n'a jamais été acceptée, donc elle ne contient pas de données d'optiSCAN.
+/// Une racine déjà reprise reste en place et son contenu est remis à plat.
+/// Un échec est retenté plus tard, sans attendre un redémarrage de l'hôte.
 /// </summary>
 public static class OptiScanProgramData
 {
@@ -23,55 +23,73 @@ public static class OptiScanProgramData
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         "optiSCAN");
 
+    private static readonly object EstablishGate = new();
     private static int _claimed;
+    private static long _notBeforeUtcTicks;
+    private static int _consecutiveFailures;
 
     /// <summary>
-    /// Vrai après un échec d'établissement dans ce processus. Le service le met dans
-    /// <c>storage_untrusted</c> : l'interface en intégrité moyenne ne voit pas l'échec elle-même.
+    /// Vrai tant que le dernier essai a échoué. Le service le met dans <c>storage_untrusted</c>.
+    /// Un essai suivant peut le remettre à faux sans redémarrer l'hôte.
     /// </summary>
     public static bool StorageUntrusted { get; private set; }
 
     public static bool EnsureTrusted()
     {
-        try
+        lock (EstablishGate)
         {
-            if (!OperatingSystem.IsWindows())
-                return FailStorage();
-
-            var path = DirectoryPath;
-            // Déjà repris dans ce processus : ne pas réécrire la DACL à chaque appel,
-            // chaque écriture repropage l'héritage à tout le contenu.
-            if (Volatile.Read(ref _claimed) == 1
-                && ProtectedDirectory.IsFullyTrusted(path)
-                && IsTrustedEntry(path, isDirectory: true))
+            try
             {
-                StorageUntrusted = false;
+                if (!OperatingSystem.IsWindows())
+                    return FailStorage();
+
+                var path = DirectoryPath;
+                // Déjà repris dans ce processus : ne pas réécrire la DACL à chaque appel,
+                // chaque écriture repropage l'héritage à tout le contenu.
+                if (Volatile.Read(ref _claimed) == 1
+                    && ProtectedDirectory.IsFullyTrusted(path)
+                    && IsTrustedEntry(path, isDirectory: true))
+                {
+                    ClearFailure();
+                    return true;
+                }
+
+                // Pendant la fenêtre, aucun nouvel essai et aucune ligne de journal.
+                var now = DateTime.UtcNow.Ticks;
+                if (_notBeforeUtcTicks != 0 && now < _notBeforeUtcTicks)
+                    return false;
+
+                if (!ProtectedDirectory.TryEstablish(path, out _)
+                    || !ProtectedDirectory.IsFullyTrusted(path)
+                    || !NormalizeChildren(path, depth: 0)
+                    || !IsTrustedEntry(path, isDirectory: true))
+                    return FailStorage();
+
+                Volatile.Write(ref _claimed, 1);
+                ClearFailure();
                 return true;
             }
-
-            if (StorageUntrusted)
-                return false;
-
-            if (!ProtectedDirectory.TryEstablish(path, out _)
-                || !ProtectedDirectory.IsFullyTrusted(path)
-                || !NormalizeChildren(path, depth: 0)
-                || !IsTrustedEntry(path, isDirectory: true))
+            catch (Exception ignored) when (!ignored.IsFatal())
+            {
                 return FailStorage();
+            }
+        }
+    }
 
-            Volatile.Write(ref _claimed, 1);
-            StorageUntrusted = false;
-            return true;
-        }
-        catch (Exception ignored) when (!ignored.IsFatal())
-        {
-            return FailStorage();
-        }
+    private static void ClearFailure()
+    {
+        StorageUntrusted = false;
+        _notBeforeUtcTicks = 0;
+        _consecutiveFailures = 0;
     }
 
     private static bool FailStorage()
     {
         StorageUntrusted = true;
         Volatile.Write(ref _claimed, 0);
+        if (_consecutiveFailures < 8)
+            _consecutiveFailures++;
+        _notBeforeUtcTicks = DateTime.UtcNow.Ticks + StorageRetry.DelayAfterFailure(_consecutiveFailures).Ticks;
         return false;
     }
 
@@ -609,4 +627,24 @@ public static class OptiScanProgramData
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
+}
+
+/// <summary>
+/// Recul après un échec d'établissement : une minute, puis le double, jusqu'à cinq minutes.
+/// </summary>
+internal static class StorageRetry
+{
+    internal static readonly TimeSpan InitialDelay = TimeSpan.FromSeconds(60);
+    internal static readonly TimeSpan MaxDelay = TimeSpan.FromMinutes(5);
+
+    internal static TimeSpan DelayAfterFailure(int consecutiveFailures)
+    {
+        if (consecutiveFailures < 1)
+            consecutiveFailures = 1;
+        var shift = Math.Min(consecutiveFailures - 1, 4);
+        var ticks = InitialDelay.Ticks << shift;
+        if (ticks < 0 || ticks > MaxDelay.Ticks)
+            ticks = MaxDelay.Ticks;
+        return TimeSpan.FromTicks(ticks);
+    }
 }

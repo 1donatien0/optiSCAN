@@ -722,7 +722,7 @@ Les supprimer ? Les fichiers ne sont pas effacés, seul le partage est retiré. 
   <data name="YaraForge_IntegrityError" xml:space="preserve"><value>Le paquet téléchargé n'a pas passé la vérification d'intégrité (taille ou empreinte). Mise à jour annulée.</value></data>
   <data name="Vm_QuarantineEmpty" xml:space="preserve"><value>Aucun fichier en quarantaine.</value></data>
   <data name="Vm_QuarantineUnavailable" xml:space="preserve"><value>Quarantaine indisponible (clé de chiffrement non enregistrée) — redémarrez optiSCAN.</value></data>
-  <data name="Vm_StorageUntrusted" xml:space="preserve"><value>Le dossier protégé du service est tenu par un autre programme. La quarantaine du service est indisponible. Fermez ce programme, puis redémarrez le service optiSCAN. Un dossier renommé, s'il existe, garde les fichiers récupérables à la main.</value></data>
+  <data name="Vm_StorageUntrusted" xml:space="preserve"><value>Le dossier protégé du service est tenu par un autre programme. La quarantaine du service est indisponible. Le service réessaie seul, d'abord au bout d'une minute. Fermez l'autre programme s'il reste ouvert. Un dossier renommé, s'il existe, garde les fichiers récupérables à la main.</value></data>
   <data name="Vm_ElevatedRootUnavailable" xml:space="preserve"><value>Le dossier protégé du mode administrateur est tenu par un autre programme. Fermez ce programme, puis relancez optiSCAN.</value></data>
   <data name="Vm_AutoQuarantineUnavailable" xml:space="preserve"><value>{0} — quarantaine automatique impossible : quarantaine indisponible.</value></data>
   <data name="Vm_QuarantineAllShown" xml:space="preserve"><value>Toutes les entrées sont affichées ({0:N0}).</value></data>

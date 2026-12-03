@@ -9,9 +9,10 @@ namespace optiSCAN.Platform;
 
 /// <summary>
 /// Établit une racine dont le propriétaire est SYSTEM ou Administrateurs et dont la DACL
-/// est protégée, en créant l'objet avec son descripteur. Une racine qui n'a pas les deux
-/// n'a jamais été acceptée par ce code : elle est renommée (<c>.untrusted-&lt;guid&gt;</c>),
-/// sans rien importer de son contenu. Les poignées déjà ouvertes restent sur l'ancien objet.
+/// protégée n'accorde que SYSTEM, les Administrateurs et le conteneur clamd. Tout autre
+/// descripteur n'a jamais été produit par ce code : la racine est renommée
+/// (<c>.untrusted-&lt;guid&gt;</c>), sans rien importer de son contenu. Les poignées déjà
+/// ouvertes restent sur l'ancien objet.
 /// </summary>
 /// <remarks>
 /// Prendre possession dans l'Explorateur met le compte personnel de l'administrateur comme
@@ -51,8 +52,9 @@ internal static class ProtectedDirectory
 #endif
 
     /// <summary>
-    /// Propriétaire SYSTEM ou Administrateurs, et DACL protégée. Le contrôle se fait sur
-    /// l'entrée elle-même, sans suivre un point de réanalyse.
+    /// Même règle que <see cref="TrustedRoot"/> : propriétaire SYSTEM ou Administrateurs,
+    /// DACL protégée, et seulement des ACE d'autorisation pour SYSTEM, les Administrateurs
+    /// ou le conteneur clamd de cette racine. Le contrôle ne suit pas un point de réanalyse.
     /// </summary>
     internal static bool IsFullyTrusted(string path)
     {
@@ -61,14 +63,98 @@ internal static class ProtectedDirectory
             return false;
         if ((attributes & FileAttributes.ReparsePoint) != 0 || (attributes & FileAttributes.Directory) == 0)
             return false;
-        if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0)
-            return false;
-        var owner = descriptor.Owner;
-        if (owner == null)
-            return false;
+        return TryAcceptSecurity(descriptor, ReadContainerSid(path), out _);
+    }
+
+    /// <summary>Décrit pourquoi un descripteur de racine est refusé, ou vrai s'il est accepté.</summary>
+    internal static bool TryAcceptSecurity(RawSecurityDescriptor descriptor, SecurityIdentifier? container, out string reason)
+    {
         var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
         var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-        return owner.Equals(system) || owner.Equals(admins);
+        if (descriptor.Owner == null || (!descriptor.Owner.Equals(system) && !descriptor.Owner.Equals(admins)))
+        {
+            reason = "propriétaire de la racine refusé";
+            return false;
+        }
+
+        if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 || descriptor.DiscretionaryAcl == null)
+        {
+            reason = "DACL de la racine non protégée";
+            return false;
+        }
+
+        var sawSystem = false;
+        var sawAdmins = false;
+        foreach (GenericAce ace in descriptor.DiscretionaryAcl)
+        {
+            if (ace is not KnownAce allowed || allowed.AceType != AceType.AccessAllowed)
+            {
+                reason = "ACE inattendue sur la racine";
+                return false;
+            }
+
+            var sid = allowed.SecurityIdentifier;
+            if (sid.Equals(system))
+            {
+                if (!InheritableHere(allowed))
+                {
+                    reason = "l'ACE SYSTEM de la racine n'est pas héritable";
+                    return false;
+                }
+                sawSystem = true;
+                continue;
+            }
+
+            if (sid.Equals(admins))
+            {
+                if (!InheritableHere(allowed))
+                {
+                    reason = "l'ACE Administrateurs de la racine n'est pas héritable";
+                    return false;
+                }
+                sawAdmins = true;
+                continue;
+            }
+
+            if (container != null && sid.Equals(container))
+                continue;
+
+            reason = "ACE d'un tiers sur la racine";
+            return false;
+        }
+
+        if (!sawSystem || !sawAdmins)
+        {
+            reason = "la racine n'accorde pas SYSTEM et Administrateurs";
+            return false;
+        }
+
+        reason = string.Empty;
+        return true;
+    }
+
+    internal static SecurityIdentifier? ReadContainerSid(string directory)
+    {
+        try
+        {
+            var file = Path.Combine(directory, "clamd-container.id");
+            if (PathReparse.IsNameSurrogate(file) || !File.Exists(file))
+                return null;
+            var name = File.ReadAllText(file).Trim();
+            if (!ClamdContainerName.IsValid(name))
+                return null;
+            return OptiScanProgramData.TryDeriveContainerSid(name);
+        }
+        catch (Exception ignored) when (!ignored.IsFatal())
+        {
+            return null;
+        }
+    }
+
+    private static bool InheritableHere(KnownAce ace)
+    {
+        var inherit = AceFlags.ContainerInherit | AceFlags.ObjectInherit;
+        return (ace.AceFlags & AceFlags.InheritOnly) == 0 && (ace.AceFlags & inherit) == inherit;
     }
 
     /// <summary>Identifiant de fichier de l'entrée elle-même, pour prouver qu'un objet est neuf.</summary>
@@ -312,8 +398,21 @@ internal static class ProtectedDirectory
         }
     }
 
+    private static long _failureJournalNotBeforeTicks;
+
     private static void Journal(string reason)
     {
+        var failure = reason.Contains("impossible", StringComparison.Ordinal)
+            || reason.Contains("non établie", StringComparison.Ordinal);
+        if (failure)
+        {
+            var now = DateTime.UtcNow.Ticks;
+            if (now < Volatile.Read(ref _failureJournalNotBeforeTicks))
+                return;
+            // Une ligne par fenêtre : les appels suivants, tant que l'essai est en recul, se taisent.
+            Volatile.Write(ref _failureJournalNotBeforeTicks, now + StorageRetry.DelayAfterFailure(1).Ticks);
+        }
+
         var line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture)
             + " | WARN | ProtectedDirectory | " + reason;
         System.Diagnostics.Debug.WriteLine(line);

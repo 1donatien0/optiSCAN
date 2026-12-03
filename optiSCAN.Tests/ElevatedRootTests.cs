@@ -111,6 +111,36 @@ public sealed class ProcessTrustLevelTests
             StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void Retry_waits_a_minute_then_backs_off_to_five()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(60), StorageRetry.DelayAfterFailure(1));
+        Assert.Equal(TimeSpan.FromSeconds(120), StorageRetry.DelayAfterFailure(2));
+        Assert.Equal(TimeSpan.FromSeconds(240), StorageRetry.DelayAfterFailure(3));
+        Assert.Equal(TimeSpan.FromMinutes(5), StorageRetry.DelayAfterFailure(4));
+        Assert.Equal(TimeSpan.FromMinutes(5), StorageRetry.DelayAfterFailure(12));
+    }
+
+    [Fact]
+    public void A_protected_dacl_that_grants_users_is_not_fully_trusted()
+    {
+        var trusted = new RawSecurityDescriptor("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+        Assert.True(ProtectedDirectory.TryAcceptSecurity(trusted, container: null, out _));
+
+        var users = new RawSecurityDescriptor("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;BU)");
+        Assert.False(ProtectedDirectory.TryAcceptSecurity(users, container: null, out var usersReason));
+        Assert.Contains("tiers", usersReason);
+
+        var notInherited = new RawSecurityDescriptor("O:BAD:P(A;;FA;;;SY)(A;OICI;FA;;;BA)");
+        Assert.False(ProtectedDirectory.TryAcceptSecurity(notInherited, container: null, out var inheritReason));
+        Assert.Contains("héritable", inheritReason);
+
+        var container = new SecurityIdentifier("S-1-15-2-1");
+        var withContainer = new RawSecurityDescriptor("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;GR;;;S-1-15-2-1)");
+        Assert.True(ProtectedDirectory.TryAcceptSecurity(withContainer, container, out _));
+        Assert.False(ProtectedDirectory.TryAcceptSecurity(withContainer, container: null, out _));
+    }
+
     private static bool IsUnder(string path, string root)
     {
         var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -390,6 +420,41 @@ public sealed class TrustedRootTests
             if (owner == null || !owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid))
                 Assert.Skip("le propriétaire n'a pas pu être remplacé");
             Assert.False(security.AreAccessRulesProtected);
+
+            File.WriteAllText(Path.Combine(path, "user-child.txt"), "child");
+            Assert.True(ProtectedDirectory.TryEstablish(path, out var renamed));
+            Assert.NotNull(renamed);
+            Assert.False(File.Exists(Path.Combine(path, "user-child.txt")));
+            Assert.Equal("child", File.ReadAllText(Path.Combine(renamed!, "user-child.txt")));
+            Assert.True(ProtectedDirectory.IsFullyTrusted(path));
+        }
+        finally
+        {
+            TryDelete(parent);
+        }
+    }
+
+    [Fact]
+    public void Protected_admin_owner_with_a_users_allow_is_renamed()
+    {
+        RequireElevated();
+        var parent = NewDirectory("users-ace");
+        var path = Path.Combine(parent, "root");
+        Directory.CreateDirectory(path);
+        try
+        {
+            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+            var security = new DirectorySecurity();
+            security.SetOwner(admins);
+            security.SetAccessRuleProtection(true, false);
+            var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.Modify, inherit, PropagationFlags.None, AccessControlType.Allow));
+            new DirectoryInfo(path).SetAccessControl(security);
+            Assert.False(ProtectedDirectory.IsFullyTrusted(path));
 
             File.WriteAllText(Path.Combine(path, "user-child.txt"), "child");
             Assert.True(ProtectedDirectory.TryEstablish(path, out var renamed));

@@ -12,7 +12,10 @@ public sealed class ProtectionServiceHost : IDisposable
     private ProtectionPipeServer? _pipeServer;
     private ServiceHostThreatHandler? _threatHandler;
     private System.Threading.Timer? _retentionTimer;
+    private System.Threading.Timer? _storageRetryTimer;
     private bool _started;
+    private bool _pipeListening;
+    private int _storageContinued;
 
     /// <summary>Premier passage de conservation peu après le démarrage, puis une fois par jour.</summary>
     private static readonly TimeSpan RetentionFirstRun = TimeSpan.FromMinutes(2);
@@ -48,8 +51,12 @@ public sealed class ProtectionServiceHost : IDisposable
             // l'échec que par storage_untrusted. Pas de politique ni de temps réel, le
             // dossier n'est pas de confiance.
             AppLogger.Warn("ProtectionServiceHost", "Stockage ProgramData non établi : protection non démarrée, le tube signale l'échec.");
-            StartPipe();
-            _pipeServer!.Start();
+            EnsurePipeListening();
+            _storageRetryTimer = new System.Threading.Timer(
+                _ => TryContinueAfterStorage(),
+                null,
+                StorageRetry.InitialDelay,
+                StorageRetry.InitialDelay);
             _started = true;
             return;
         }
@@ -60,15 +67,8 @@ public sealed class ProtectionServiceHost : IDisposable
 
         StartPipe();
         // Le service n'a personne à qui l'afficher : il journalise, les sessions le relèvent.
-        _container.RealTimeProtection.HealthChanged += (_, _) =>
-        {
-            var issues = _container.RealTimeProtection.HealthIssues;
-            if (issues.Count > 0)
-                AppLogger.Warn("ProtectionServiceHost", "Temps réel dégradé : " + string.Join(" ; ", issues));
-            else
-                AppLogger.Info("ProtectionServiceHost", "Temps réel : surveillance complète rétablie");
-        };
-        _pipeServer!.Start();
+        _container.RealTimeProtection.HealthChanged += OnRealTimeHealth;
+        EnsurePipeListening();
 
         _retentionTimer = new System.Threading.Timer(_ => ApplyQuarantineRetention(), null, RetentionFirstRun, RetentionPeriod);
 
@@ -89,10 +89,66 @@ public sealed class ProtectionServiceHost : IDisposable
             enableScanBuffer: true);
     }
 
+    private void EnsurePipeListening()
+    {
+        if (_pipeServer == null)
+            StartPipe();
+        if (_pipeListening)
+            return;
+        _pipeServer!.Start();
+        _pipeListening = true;
+    }
+
+    private void OnRealTimeHealth(object? sender, EventArgs args)
+    {
+        var issues = _container.RealTimeProtection.HealthIssues;
+        if (issues.Count > 0)
+            AppLogger.Warn("ProtectionServiceHost", "Temps réel dégradé : " + string.Join(" ; ", issues));
+        else
+            AppLogger.Info("ProtectionServiceHost", "Temps réel : surveillance complète rétablie");
+    }
+
+    private void TryContinueAfterStorage()
+    {
+        try
+        {
+            if (!_started || Volatile.Read(ref _storageContinued) == 1)
+                return;
+            if (!OptiScanProgramData.EnsureTrusted())
+                return;
+            if (Interlocked.Exchange(ref _storageContinued, 1) == 1)
+                return;
+            if (!ServiceHostLock.IsHeld && !ServiceHostLock.TryAcquire())
+            {
+                AppLogger.Warn("ProtectionServiceHost", "Stockage rétabli, verrou occupé : la protection n'est pas relancée.");
+                return;
+            }
+
+            _container.ApplyHostPreferences();
+            SystemTweaksService.RemoveDefenderHistoryTask();
+            DefenderLegacyCleanup.TryRunOnceInBackground();
+            _container.RealTimeProtection.HealthChanged += OnRealTimeHealth;
+            if (_retentionTimer == null)
+                _retentionTimer = new System.Threading.Timer(_ => ApplyQuarantineRetention(), null, RetentionFirstRun, RetentionPeriod);
+            AppLogger.Info("ProtectionServiceHost", "Stockage ProgramData rétabli : protection démarrée.");
+        }
+        catch (Exception ex) when (!ex.IsFatal())
+        {
+            Interlocked.Exchange(ref _storageContinued, 0);
+            AppLogger.Warn("ProtectionServiceHost", "Reprise après stockage non établi", ex);
+        }
+    }
+
     public async Task StopAsync()
     {
         if (!_started)
             return;
+
+        if (_storageRetryTimer != null)
+        {
+            await _storageRetryTimer.DisposeAsync().ConfigureAwait(false);
+            _storageRetryTimer = null;
+        }
 
         if (_retentionTimer != null)
         {

@@ -137,93 +137,14 @@ public static class TrustedRoot
             return false;
         }
 
-        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-        if (descriptor.Owner == null || (!descriptor.Owner.Equals(system) && !descriptor.Owner.Equals(admins)))
+        if (!ProtectedDirectory.TryAcceptSecurity(descriptor, ProtectedDirectory.ReadContainerSid(expectedPath), out reason))
         {
-            reason = "propriétaire de la racine élevée refusé : " + expectedPath;
-            return false;
-        }
-
-        if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 || descriptor.DiscretionaryAcl == null)
-        {
-            reason = "DACL de la racine élevée non protégée : " + expectedPath;
-            return false;
-        }
-
-        var container = ContainerSid(expectedPath);
-        var sawSystem = false;
-        var sawAdmins = false;
-        foreach (GenericAce ace in descriptor.DiscretionaryAcl)
-        {
-            if (ace is not KnownAce allowed || allowed.AceType != AceType.AccessAllowed)
-            {
-                reason = "ACE inattendue sur la racine élevée : " + expectedPath;
-                return false;
-            }
-
-            var sid = allowed.SecurityIdentifier;
-            if (sid.Equals(system))
-            {
-                if (!InheritableHere(allowed))
-                {
-                    reason = "l'ACE SYSTEM de la racine élevée n'est pas héritable : " + expectedPath;
-                    return false;
-                }
-                sawSystem = true;
-                continue;
-            }
-
-            if (sid.Equals(admins))
-            {
-                if (!InheritableHere(allowed))
-                {
-                    reason = "l'ACE Administrateurs de la racine élevée n'est pas héritable : " + expectedPath;
-                    return false;
-                }
-                sawAdmins = true;
-                continue;
-            }
-
-            if (container != null && sid.Equals(container))
-                continue;
-
-            reason = "ACE d'un tiers sur la racine élevée : " + expectedPath;
-            return false;
-        }
-
-        if (!sawSystem || !sawAdmins)
-        {
-            reason = "la racine élevée n'accorde pas SYSTEM et Administrateurs : " + expectedPath;
+            reason += " : " + expectedPath;
             return false;
         }
 
         reason = string.Empty;
         return true;
-    }
-
-    private static bool InheritableHere(KnownAce ace)
-    {
-        var inherit = AceFlags.ContainerInherit | AceFlags.ObjectInherit;
-        return (ace.AceFlags & AceFlags.InheritOnly) == 0 && (ace.AceFlags & inherit) == inherit;
-    }
-
-    private static SecurityIdentifier? ContainerSid(string directory)
-    {
-        try
-        {
-            var file = Path.Combine(directory, "clamd-container.id");
-            if (PathReparse.IsNameSurrogate(file) || !File.Exists(file))
-                return null;
-            var name = File.ReadAllText(file).Trim();
-            if (!ClamdContainerName.IsValid(name))
-                return null;
-            return OptiScanProgramData.TryDeriveContainerSid(name);
-        }
-        catch (Exception ignored) when (!ignored.IsFatal())
-        {
-            return null;
-        }
     }
 
     private static bool SamePath(string expected, string final)

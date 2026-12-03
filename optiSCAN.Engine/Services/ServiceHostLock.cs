@@ -12,6 +12,8 @@ internal static class ServiceHostLock
 {
     private static FileStream? _held;
 
+    internal static bool IsHeld => _held != null;
+
     internal static bool TryAcquire()
     {
         if (!OptiScanProgramData.EnsureTrusted())

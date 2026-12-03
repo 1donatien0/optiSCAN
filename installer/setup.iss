@@ -276,6 +276,9 @@ Type: filesandordirs; Name: "{app}\quarantine"
 procedure Sleep(dwMilliseconds: LongInt);
   external 'Sleep@kernel32.dll stdcall';
 
+function SetFileAttributes(lpFileName: String; dwFileAttributes: Cardinal): Boolean;
+  external 'SetFileAttributesW@kernel32.dll stdcall';
+
 function OptiScanProcessStillRunning(): Boolean;
 var
   WbemLocator, WbemServices, Processes: Variant;
@@ -474,20 +477,60 @@ begin
     RegDeleteKeyIncludingSubkeys(HKLM, 'SOFTWARE\optiSCAN');
 end;
 
+procedure DeleteTreeNoFollow(const Dir: String); forward;
+
+procedure DeleteStoredName(const Path: String; Attr: Cardinal);
+begin
+  // $400 : point de réanalyse. Le lien seul est retiré, la cible n'est pas ouverte.
+  // Contrôle en machine jetable : une jonction dans optiSCAN.untrusted-* vers un
+  // dossier sacrifiable doit laisser ce dossier intact après la désinstallation.
+  if (Attr and $1) <> 0 then
+    SetFileAttributes(Path, Attr and not $1);
+  if (Attr and $400) <> 0 then
+  begin
+    if (Attr and $10) <> 0 then
+      RemoveDir(Path)
+    else
+      DeleteFile(Path);
+  end
+  else if (Attr and $10) <> 0 then
+    DeleteTreeNoFollow(Path)
+  else
+    DeleteFile(Path);
+end;
+
+procedure DeleteTreeNoFollow(const Dir: String);
+var
+  FindRec: TFindRec;
+begin
+  if FindFirst(Dir + '\*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+          DeleteStoredName(Dir + '\' + FindRec.Name, FindRec.Attributes);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+  RemoveDir(Dir);
+end;
+
 procedure DeleteMatchingDirectories(const Pattern: String);
 var
   FindRec: TFindRec;
   Root: String;
 begin
-  // DelTree ne prend pas de joker. Les racines renommées s'appellent
-  // optiSCAN.untrusted-<guid> et optiSCAN.Elevated.untrusted-<guid>.
+  // DelTree ne prend pas de joker et peut suivre une jonction. Les racines renommées
+  // s'appellent optiSCAN.untrusted-<guid> et optiSCAN.Elevated.untrusted-<guid>.
+  // Un compte standard peut créer ces noms : un point de réanalyse n'est jamais suivi.
   Root := ExpandConstant('{commonappdata}');
   if FindFirst(Root + '\' + Pattern, FindRec) then
   begin
     try
       repeat
-        if (FindRec.Attributes and $10) <> 0 then
-          DelTree(Root + '\' + FindRec.Name, True, True, True);
+        DeleteStoredName(Root + '\' + FindRec.Name, FindRec.Attributes);
       until not FindNext(FindRec);
     finally
       FindClose(FindRec);
