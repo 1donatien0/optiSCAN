@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 
 namespace optiSCAN.Services;
@@ -129,7 +131,8 @@ internal static class SafePathDelete
         return current;
     }
 
-    private const uint DirectoryAccess = FileListDirectory | FileTraverse | Synchronize | FileReadAttributes;
+    private const uint FileReadControl = 0x00020000;
+    private const uint DirectoryAccess = FileListDirectory | FileTraverse | Synchronize | FileReadAttributes | FileReadControl;
 
     /// <summary>
     /// Ouvre le fichier à mettre en quarantaine <b>une seule fois</b> : la lecture et la
@@ -176,8 +179,9 @@ internal static class SafePathDelete
                 return null;
             }
 
+            var standardCanWrite = ParentWritableByStandardAccount(parent);
             if ((tag.FileAttributes & FileAttributeReparsePoint) == 0)
-                return new QuarantineHandle(nameHandle, dataHandle: null);
+                return new QuarantineHandle(nameHandle, dataHandle: null, standardCanWrite);
 
             // Fichier cloud : les données passent par le filtre, donc un accès qui suit le
             // point de réanalyse. Le nom est verrouillé par le premier accès ; on vérifie
@@ -196,7 +200,7 @@ internal static class SafePathDelete
                 return null;
             }
 
-            return new QuarantineHandle(nameHandle, new SafeFileHandle(dataRaw, ownsHandle: true));
+            return new QuarantineHandle(nameHandle, new SafeFileHandle(dataRaw, ownsHandle: true), standardCanWrite);
         }
         finally
         {
@@ -268,11 +272,20 @@ internal static class SafePathDelete
         private readonly SafeFileHandle _name;
         private readonly SafeFileHandle? _data;
 
-        internal QuarantineHandle(SafeFileHandle name, SafeFileHandle? dataHandle)
+        internal QuarantineHandle(SafeFileHandle name, SafeFileHandle? dataHandle, bool parentWritableByStandardAccount)
         {
             _name = name;
             _data = dataHandle;
+            ParentWritableByStandardAccount = parentWritableByStandardAccount;
         }
+
+        /// <summary>
+        /// Le dossier parent, lu sur la poignée déjà ouverte, accorde l'ajout d'un fichier à un
+        /// compte non administrateur (Users, Authenticated Users, Everyone, INTERACTIVE, ou un
+        /// compte utilisateur). System32 et Program Files ne le sont pas ; ProgramData et le
+        /// dossier de démarrage le sont.
+        /// </summary>
+        internal bool ParentWritableByStandardAccount { get; }
 
         private SafeFileHandle Data => _data ?? _name;
 
@@ -435,6 +448,73 @@ internal static class SafePathDelete
         public IntPtr SecurityQualityOfService;
     }
 
+    /// <summary>
+    /// Vrai si un compte non administrateur peut ajouter un fichier dans ce dossier.
+    /// La poignée est celle déjà ouverte sans suivre de jonction. En cas de doute, faux :
+    /// la quarantaine privilégiée laisse alors le fichier en place.
+    /// </summary>
+    private static bool ParentWritableByStandardAccount(IntPtr parent)
+    {
+        if (!TryReadDacl(parent, out var descriptor) || descriptor.DiscretionaryAcl == null)
+            return false;
+
+        foreach (GenericAce ace in descriptor.DiscretionaryAcl)
+        {
+            if (ace is not CommonAce allowed || allowed.AceType != AceType.AccessAllowed)
+                continue;
+            if (allowed.AceFlags.HasFlag(AceFlags.InheritOnly))
+                continue;
+            if ((allowed.AccessMask & StandardWriteMask) == 0)
+                continue;
+            if (IsStandardWriter(allowed.SecurityIdentifier))
+                return true;
+        }
+
+        return false;
+    }
+
+    private const int StandardWriteMask =
+        0x2 | 0x4 | 0x40000000 | 0x10000000;
+
+    private static bool IsStandardWriter(SecurityIdentifier sid)
+    {
+        if (sid.IsWellKnown(WellKnownSidType.WorldSid)
+            || sid.IsWellKnown(WellKnownSidType.InteractiveSid)
+            || sid.IsWellKnown(WellKnownSidType.AuthenticatedUserSid)
+            || sid.IsWellKnown(WellKnownSidType.BuiltinUsersSid))
+            return true;
+
+        // Compte d'utilisateur (local ou de domaine). Les comptes privilégiés et les
+        // services (TrustedInstaller compris) n'ouvrent pas la quarantaine.
+        if (sid.IsWellKnown(WellKnownSidType.LocalSystemSid)
+            || sid.IsWellKnown(WellKnownSidType.LocalServiceSid)
+            || sid.IsWellKnown(WellKnownSidType.NetworkServiceSid)
+            || sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)
+            || sid.IsWellKnown(WellKnownSidType.CreatorOwnerSid))
+            return false;
+        return sid.Value.StartsWith("S-1-5-21-", StringComparison.Ordinal);
+    }
+
+    private static bool TryReadDacl(IntPtr parent, out RawSecurityDescriptor descriptor)
+    {
+        descriptor = null!;
+        const uint ownerAndDacl = 0x00000001 | 0x00000004;
+        if (GetSecurityInfo(parent, 1, ownerAndDacl, out _, out _, out _, out _, out var sd) != 0 || sd == IntPtr.Zero)
+            return false;
+        try
+        {
+            var length = (int)GetSecurityDescriptorLength(sd);
+            var bytes = new byte[length];
+            Marshal.Copy(sd, bytes, 0, length);
+            descriptor = new RawSecurityDescriptor(bytes, 0);
+            return true;
+        }
+        finally
+        {
+            LocalFree(sd);
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct IoStatusBlock
     {
@@ -472,4 +552,21 @@ internal static class SafePathDelete
         int fileInformationClass,
         ref FileDispositionInfoData info,
         uint bufferSize);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint GetSecurityInfo(
+        IntPtr handle,
+        uint objectType,
+        uint securityInfo,
+        out IntPtr owner,
+        out IntPtr group,
+        out IntPtr dacl,
+        out IntPtr sacl,
+        out IntPtr securityDescriptor);
+
+    [DllImport("advapi32.dll")]
+    private static extern uint GetSecurityDescriptorLength(IntPtr securityDescriptor);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr memory);
 }

@@ -297,9 +297,6 @@ namespace optiSCAN.Services
         /// </summary>
         internal bool Quarantine(ThreatInfo threat, Guid sourceSessionId, string? expectedSha256, ProcessTrust trust)
         {
-            if (PrivilegedQuarantineRefused(threat, trust))
-                return false;
-
             if (!IsAvailable)
             {
                 AppLogger.Warn("QuarantineManager", $"Quarantaine indisponible, fichier laissé en place : {threat.FilePath}");
@@ -319,6 +316,16 @@ namespace optiSCAN.Services
                     if (File.Exists(threat.FilePath))
                         AppLogger.Warn("QuarantineManager",
                             $"Quarantaine refusée : fichier verrouillé, lien symbolique, lien physique, ou chemin via une jonction ({threat.FilePath})");
+                    return false;
+                }
+
+                // Le parent a été lu sur sa poignée, sans course. Un compte standard qui a pu
+                // déposer le fichier : la quarantaine s'applique. System32 et Program Files restent.
+                if (trust is ProcessTrust.System or ProcessTrust.ElevatedAdministrator
+                    && !source.ParentWritableByStandardAccount)
+                {
+                    AppLogger.Warn("QuarantineManager",
+                        "Quarantaine refusée, emplacement non modifiable par un compte standard, fichier laissé en place : " + threat.FilePath);
                     return false;
                 }
 
@@ -446,31 +453,6 @@ namespace optiSCAN.Services
                     source?.CancelDelete();
                 source?.Dispose();
             }
-        }
-
-        /// <summary>
-        /// SYSTEM et l'administrateur élevé ne déplacent pas un chemin sensible ni un binaire
-        /// signé par Microsoft. La menace reste détectée, le fichier reste en place.
-        /// </summary>
-        private static bool PrivilegedQuarantineRefused(ThreatInfo threat, ProcessTrust trust)
-        {
-            if (trust is not (ProcessTrust.System or ProcessTrust.ElevatedAdministrator))
-                return false;
-
-            var path = threat.FilePath ?? string.Empty;
-            if (IsSensitivePath(path))
-            {
-                AppLogger.Warn("QuarantineManager", "Quarantaine refusée, chemin sensible laissé en place : " + path);
-                return true;
-            }
-
-            if (MicrosoftBinarySignature.IsTrustedMicrosoftBinary(path))
-            {
-                AppLogger.Warn("QuarantineManager", "Quarantaine refusée, binaire signé par Microsoft laissé en place : " + path);
-                return true;
-            }
-
-            return false;
         }
 
         public int QuarantineAll(IEnumerable<ThreatInfo> threats, Guid sourceSessionId = default)

@@ -124,33 +124,77 @@ public sealed class QuarantineManagerSecurityTests
         }
     }
 
-    [Fact]
-    public void Privileged_quarantine_leaves_a_microsoft_signed_copy_outside_sensitive_paths()
+    [Theory]
+    [InlineData("ProgramData")]
+    [InlineData("Startup")]
+    public void Privileged_quarantine_isolates_a_file_a_standard_account_could_plant(string place)
     {
-        var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
-        var source = Path.Combine(system, "cmd.exe");
-        if (!File.Exists(source))
+        var dir = place switch
+        {
+            "ProgramData" => Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "optiscan_ut_" + Guid.NewGuid().ToString("N")),
+            "Startup" => Environment.GetFolderPath(Environment.SpecialFolder.Startup),
+            _ => throw new ArgumentOutOfRangeException(nameof(place)),
+        };
+        if (string.IsNullOrWhiteSpace(dir))
             return;
 
-        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_msft_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);
-        var copy = Path.Combine(root, "cmd.exe");
+        Directory.CreateDirectory(dir);
+        var ownedDir = place == "ProgramData";
+        var sample = Path.Combine(dir, "optiscan_ut_" + Guid.NewGuid().ToString("N") + ".bin");
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_qplant_" + Guid.NewGuid().ToString("N"));
         try
         {
-            File.Copy(source, copy);
-            Assert.True(MicrosoftBinarySignature.IsTrustedMicrosoftBinary(copy));
+            File.WriteAllBytes(sample, [9, 9, 9, 9]);
             var qm = new QuarantineManager(Path.Combine(root, "q"));
             var threat = new ThreatInfo
             {
-                FilePath = copy,
-                VirusName = "Win.Test.FalsePositive",
-                FileSize = new FileInfo(copy).Length,
+                FilePath = sample,
+                VirusName = "UnitTest.Planted",
+                FileSize = 4,
                 DetectedAt = DateTime.UtcNow,
                 Status = ThreatStatus.Detected,
             };
-            Assert.False(qm.Quarantine(threat, default, null, ProcessTrust.ElevatedAdministrator));
+            Assert.True(qm.Quarantine(threat, default, null, ProcessTrust.System));
+            Assert.False(File.Exists(sample));
+            Assert.Equal(ThreatStatus.Quarantined, threat.Status);
+            Assert.Single(qm.GetEntries());
+        }
+        finally
+        {
+            try { if (File.Exists(sample)) File.Delete(sample); } catch { /* best effort */ }
+            if (ownedDir)
+                try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void Privileged_quarantine_refuses_a_file_replaced_since_the_scan()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_swap_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var sample = Path.Combine(root, "sample.bin");
+        try
+        {
+            var scanned = new byte[] { 1, 2, 3, 4 };
+            File.WriteAllBytes(sample, scanned);
+            var scannedHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(scanned));
+            File.WriteAllBytes(sample, [9, 9, 9, 9]);
+            var qm = new QuarantineManager(Path.Combine(root, "q"));
+            var threat = new ThreatInfo
+            {
+                FilePath = sample,
+                VirusName = "UnitTest.Replaced",
+                FileSize = 4,
+                DetectedAt = DateTime.UtcNow,
+                Status = ThreatStatus.Detected,
+            };
+            Assert.False(qm.Quarantine(threat, default, scannedHash, ProcessTrust.System));
             Assert.Equal(ThreatStatus.Detected, threat.Status);
-            Assert.True(File.Exists(copy));
+            Assert.True(File.Exists(sample));
+            Assert.Equal(new byte[] { 9, 9, 9, 9 }, File.ReadAllBytes(sample));
             Assert.Empty(qm.GetEntries());
         }
         finally
