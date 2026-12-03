@@ -514,7 +514,20 @@ internal static partial class ClamdIsolation
     private static bool IsUnderInstall(string path)
     {
         var install = AppInstallPaths.ProcessBaseDirectory;
-        return !string.IsNullOrEmpty(install) && IsUnder(path, install);
+        return InstallMayReceiveContainerGrant(install) && IsUnder(path, install);
+    }
+
+    /// <summary>
+    /// Le dossier d'installation ne reçoit l'ACE du conteneur que s'il est sous Program Files,
+    /// ou si seuls SYSTEM, les Administrateurs et TrustedInstaller peuvent y écrire.
+    /// </summary>
+    internal static bool InstallMayReceiveContainerGrant(string? install)
+    {
+        if (string.IsNullOrWhiteSpace(install))
+            return false;
+        if (IsProgramFilesDirectory(install))
+            return true;
+        return InstallLocationTrust.IsAdminOnlyInstall(install, out _);
     }
 
     private static bool IsUnder(string path, string root)

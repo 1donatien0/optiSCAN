@@ -130,13 +130,6 @@ internal static class ScanStaging
                     var info = new DirectoryInfo(full);
                     if (info.CreationTimeUtc > cutoff || info.LastWriteTimeUtc > cutoff)
                         continue;
-                    if (PathReparse.IsNameSurrogate(full))
-                    {
-                        Directory.Delete(full, recursive: false);
-                        removed++;
-                        continue;
-                    }
-
                     Directory.Delete(full, recursive: true);
                     removed++;
                 }

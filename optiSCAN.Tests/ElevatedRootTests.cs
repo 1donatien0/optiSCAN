@@ -111,6 +111,29 @@ public sealed class ProcessTrustLevelTests
 public sealed class TrustedRootTests
 {
     [Fact]
+    public void A_user_writable_folder_cannot_receive_the_container_grant()
+    {
+        var dir = Directory.CreateTempSubdirectory("optiscan-install-").FullName;
+        try
+        {
+            Assert.False(ClamdIsolation.InstallMayReceiveContainerGrant(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public void Program_Files_may_receive_the_container_grant()
+    {
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (string.IsNullOrWhiteSpace(programFiles))
+            return;
+        Assert.True(ClamdIsolation.InstallMayReceiveContainerGrant(Path.Combine(programFiles, "optiSCAN")));
+    }
+
+    [Fact]
     public void Created_root_is_owned_by_administrators_and_hides_the_user()
     {
         RequireElevated();

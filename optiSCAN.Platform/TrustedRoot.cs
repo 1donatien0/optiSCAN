@@ -371,9 +371,11 @@ public static class TrustedRoot
 
     private static SafeFileHandle? OpenNoFollow(string path, out int error)
     {
+        // READ_CONTROL : GetSecurityInfo refuse la poignée sans ce droit, et la racine
+        // serait alors toujours jugée illisible.
         var handle = CreateFile(
             path,
-            FileReadData | FileReadAttributes,
+            FileReadData | FileReadAttributes | ReadControl,
             ShareRead | ShareWrite,
             IntPtr.Zero,
             OpenExisting,
@@ -409,6 +411,7 @@ public static class TrustedRoot
 
     private const uint FileReadData = 0x0001;
     private const uint FileReadAttributes = 0x0080;
+    private const uint ReadControl = 0x00020000;
     private const uint ShareRead = 0x1;
     private const uint ShareWrite = 0x2;
     private const uint OpenExisting = 3;
