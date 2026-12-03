@@ -64,11 +64,13 @@ public sealed class RuntimeVersionsPinTests
         using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "scripts", "runtime-versions.json")));
         var pin = doc.RootElement;
         var version = pin.GetProperty("yaraVersion").GetString();
+        Assert.Equal("4.6.0", version);
+        Assert.Equal(version, pin.GetProperty("yaraLatestSourceVersion").GetString());
         var url = pin.GetProperty("yaraWin64Url").GetString()!;
-        Assert.Contains($"/v{version}/", url, StringComparison.Ordinal);
-        Assert.StartsWith("https://github.com/VirusTotal/yara/releases/download/", url, StringComparison.Ordinal);
+        Assert.StartsWith("https://github.com/VirusTotal/yara/releases/download/v4.6.0/", url, StringComparison.Ordinal);
+        Assert.EndsWith("yara-4.6.0-2443-win64.zip", url, StringComparison.Ordinal);
         AssertSha256(pin.GetProperty("yaraWin64Sha256").GetString());
-        Assert.False(string.IsNullOrWhiteSpace(pin.GetProperty("yaraLatestSourceVersion").GetString()));
+        Assert.Equal("5E7124F173ED442458429AC0F79A4DB2C024CC183C595737D477A7575D81E6DC", pin.GetProperty("yaraWin64Sha256").GetString());
     }
 
     private static void AssertSha256(string? hash)

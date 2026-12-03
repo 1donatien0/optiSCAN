@@ -133,7 +133,7 @@ optiSCAN ships free components that each keep their own license. Their texts are
 |---|---|
 | ClamAV 1.4.7 (`clamscan`, `clamd`, `freshclam`) | GNU GPL v2 |
 | OpenSSL, libcurl, zlib, bzip2, PCRE2, libxml2, and the other ClamAV libraries | Their respective free licenses |
-| YARA 4.5.5 | BSD-3-Clause |
+| YARA 4.6.0 | BSD-3-Clause |
 | .NET 10 runtime, WPF | MIT |
 | MaterialDesignThemes, PDFsharp/MigraDoc 6.2.4, Microsoft.Toolkit.Uwp.Notifications | MIT |
 

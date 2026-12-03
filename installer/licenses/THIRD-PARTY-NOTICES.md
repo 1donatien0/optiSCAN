@@ -25,7 +25,7 @@ Les textes de licence sont installés avec le logiciel :
 | pthreads4w (`pthreadVC3`) | livré avec ClamAV | Apache-2.0 | https://sourceforge.net/projects/pthreads4w/ |
 | PDCurses | livré avec ClamAV | Domaine public | https://pdcurses.org/ |
 | Redistribuable Visual C++ (`vcruntime140`, `msvcp140*`, `concrt140`) | livré avec ClamAV | Termes de licence Microsoft Visual C++ Redistributable | — |
-| YARA (`yara64`, `yarac64`) | 4.5.5 | BSD-3-Clause | `licenses\YARA-COPYING.txt` |
+| YARA (`yara64`, `yarac64`) | 4.6.0 | BSD-3-Clause | `licenses\YARA-COPYING.txt`. YARA ne publie pas de signature GPG : l'archive Windows est épinglée par SHA-256, égal au digest de l'API GitHub |
 
 Le module UnRAR de l'archive ClamAV (`libclamunrar`, `libclamunrar_iface`) n'est pas livré : sa licence
 n'est pas libre. Sans lui, ClamAV n'ouvre pas les archives RAR ; le reste de l'analyse est inchangé.

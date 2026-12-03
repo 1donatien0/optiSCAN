@@ -27,7 +27,7 @@ public sealed class YaraRulesCacheSupportTests : IDisposable
         var yarc = Path.Combine(_rulesDir, "_compiled.yarc");
         File.WriteAllBytes(yarc, [1, 2, 3]);
         var stamp = Path.Combine(_rulesDir, "_compiled.stamp");
-        Assert.False(YaraRulesCacheSupport.IsCompiledUpToDate(_rulesDir, yarc, stamp));
+        Assert.False(YaraRulesCacheSupport.IsCompiledUpToDate(_rulesDir, yarc, stamp, "4.6.0"));
     }
 
     [Fact]
@@ -38,11 +38,11 @@ public sealed class YaraRulesCacheSupportTests : IDisposable
         var files = Directory.GetFiles(_rulesDir, "*.yar");
         Array.Sort(files, StringComparer.OrdinalIgnoreCase);
         var stampPath = Path.Combine(_rulesDir, "_compiled.stamp");
-        YaraRulesCacheSupport.WriteCompiledStamp(stampPath, files);
+        YaraRulesCacheSupport.WriteCompiledStamp(stampPath, files, "4.6.0");
         var yarc = Path.Combine(_rulesDir, "_compiled.yarc");
         File.WriteAllBytes(yarc, [1]);
 
-        Assert.True(YaraRulesCacheSupport.IsCompiledUpToDate(_rulesDir, yarc, stampPath));
+        Assert.True(YaraRulesCacheSupport.IsCompiledUpToDate(_rulesDir, yarc, stampPath, "4.6.0"));
     }
 
     [Fact]
@@ -53,13 +53,13 @@ public sealed class YaraRulesCacheSupportTests : IDisposable
         var files = Directory.GetFiles(_rulesDir, "*.yar");
         Array.Sort(files, StringComparer.OrdinalIgnoreCase);
         var stampPath = Path.Combine(_rulesDir, "_compiled.stamp");
-        YaraRulesCacheSupport.WriteCompiledStamp(stampPath, files);
+        YaraRulesCacheSupport.WriteCompiledStamp(stampPath, files, "4.6.0");
         var yarc = Path.Combine(_rulesDir, "_compiled.yarc");
         File.WriteAllBytes(yarc, [1]);
 
         File.AppendAllText(yar, "\n// modified");
 
-        Assert.False(YaraRulesCacheSupport.IsCompiledUpToDate(_rulesDir, yarc, stampPath));
+        Assert.False(YaraRulesCacheSupport.IsCompiledUpToDate(_rulesDir, yarc, stampPath, "4.6.0"));
     }
 
     [Fact]
@@ -73,5 +73,33 @@ public sealed class YaraRulesCacheSupportTests : IDisposable
         var b = YaraRulesCacheSupport.ComputeRulesDirectoryFingerprint(files);
         Assert.Equal(a, b);
         Assert.NotEqual("EMPTY", a);
+    }
+
+    [Fact]
+    public void Compiled_cache_from_another_compiler_version_is_rejected()
+    {
+        var yar = Path.Combine(_rulesDir, "a.yar");
+        File.WriteAllText(yar, "rule test { condition: false }");
+        var files = Directory.GetFiles(_rulesDir, "*.yar");
+        Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+        var stampPath = Path.Combine(_rulesDir, "_compiled.stamp");
+        YaraRulesCacheSupport.WriteCompiledStamp(stampPath, files, "4.5.5");
+        var yarc = Path.Combine(_rulesDir, "_compiled.yarc");
+        File.WriteAllBytes(yarc, [1]);
+
+        Assert.False(YaraRulesCacheSupport.IsCompiledUpToDate(_rulesDir, yarc, stampPath, "4.6.0"));
+        Assert.True(YaraRulesCacheSupport.IsCompiledUpToDate(_rulesDir, yarc, stampPath, "4.5.5"));
+    }
+
+    [Fact]
+    public void Legacy_stamp_without_compiler_version_is_rejected()
+    {
+        var yar = Path.Combine(_rulesDir, "a.yar");
+        File.WriteAllText(yar, "rule test { condition: false }");
+        var yarc = Path.Combine(_rulesDir, "_compiled.yarc");
+        File.WriteAllBytes(yarc, [1]);
+        File.WriteAllText(Path.Combine(_rulesDir, "_compiled.stamp"), "AABBCC");
+
+        Assert.False(YaraRulesCacheSupport.IsCompiledUpToDate(_rulesDir, yarc, Path.Combine(_rulesDir, "_compiled.stamp"), "4.6.0"));
     }
 }

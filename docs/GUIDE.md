@@ -880,7 +880,7 @@ optiSCAN est un logiciel libre : Copyright 2026 Dona By, distribué sous la [GNU
 |---|---|---|---|
 | optiSCAN | 3.1.0 | GPL-3.0-or-later | Code source et scripts de build dans ce dépôt ; politique de signature : [docs/CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) |
 | ClamAV | 1.4.7 épinglé | GPLv2 | Licence et avis des bibliothèques livrés dans `clamav\x64\licenses` (copiés par `fetch-runtime-deps.ps1`, exigés par l'installeur) ; archive vérifiée (signature Talos + SHA-256) le 3 décembre 2026. Module UnRAR (licence non libre) non livré : archives RAR non ouvertes |
-| YARA | 4.5.5 épinglé | BSD-3-Clause | Licence livrée (`licenses\YARA-COPYING.txt`). Dernier binaire Windows officiel. Les versions 4.5.6 à 4.5.8 sont publiées en sources seulement ; les adopter suppose de compiler YARA en CI |
+| YARA | 4.6.0 épinglé | BSD-3-Clause | Licence livrée (`licenses\YARA-COPYING.txt`). Archive Windows officielle `yara-4.6.0-2443-win64.zip`. YARA ne publie pas de signature GPG : le SHA-256 épinglé, égal au digest de l'API GitHub, est la garantie, comme pour 4.5.5. Les versions 4.5.6 à 4.5.8 n'ont pas d'archive Windows |
 | .NET 10 WPF | 10.x (LTS) | MIT | Runtime publié avec l'application (self-contained) ; support Microsoft annoncé jusqu'au 14 novembre 2028 |
 | MaterialDesignThemes | 5.3.2 | MIT | Bibliothèque UI (PackIcon, styles) |
 | PDFsharp et MigraDoc | 6.2.4 | MIT | Rapport PDF (remplace QuestPDF, dont la licence n’est pas libre). Les versions 6.3+ passent en AGPL + licence commerciale : non retenues |

@@ -12,7 +12,7 @@ namespace optiSCAN.Services;
 /// </summary>
 /// <remarks>
 /// Sous SYSTEM, ces outils lisent des contenus fournis par n'importe quel compte. Une faille
-/// d'analyseur (YARA 4.5.5 n'a pas les corrections de bornes de 4.5.6 à 4.5.8) y donnait une
+/// d'analyseur (avant les corrections de bornes reprises par YARA 4.6.0) y donnait une
 /// exécution de code SYSTEM. Dans le conteneur, le processus n'a que les droits accordés au SID
 /// du conteneur : lecture des dossiers d'analyse et écriture dans un dossier de travail. Il
 /// partage la frontière déjà admise pour clamd (même SID, que la normalisation de ProgramData
