@@ -50,6 +50,26 @@ public sealed class ProtectionPipeServer : IDisposable
     private readonly bool _scanBufferEnabled;
     private readonly AmsiScanAdmission _amsi = new();
     private long _amsiDegradedUntilTicks;
+    private readonly Dictionary<string, int> _silentByAccount = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _saturatedUntilTicks = new(StringComparer.Ordinal);
+    private int _listening;
+    private int _starved;
+    private int _promoted;
+
+    /// <summary>Instances qui attendent une connexion. La boucle n'en laisse jamais zéro.</summary>
+    internal const int ListeningInstances = 6;
+
+    /// <summary>Connexions d'un compte qui n'ont encore rien envoyé.</summary>
+    internal const int SilentConnectionsPerAccount = 4;
+
+    /// <summary>Délai pour le premier JSON d'une connexion muette ou en surnombre.</summary>
+    internal static readonly TimeSpan SilentFirstByteTimeout = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>Nombre d'instances actuellement en attente de connexion.</summary>
+    internal int ListeningNow => Volatile.Read(ref _listening);
+
+    /// <summary>Vrai si la boucle a attendu sans aucune instance en écoute.</summary>
+    internal bool AcceptLoopStarved => Volatile.Read(ref _starved) != 0;
     private readonly Dictionary<string, (DateTime At, ProtectionPipeResponse Response)> _bufferCache = new(StringComparer.Ordinal);
     private readonly ServiceDetectionLog? _detections;
     private readonly Func<int?>? _realTimeDegradedFolders;
@@ -125,67 +145,245 @@ public sealed class ProtectionPipeServer : IDisposable
     {
         var first = true;
         var createFailures = 0;
-        var inflight = new List<Task>();
-        while (!ct.IsCancellationRequested)
+        var listeners = new List<Task<NamedPipeServerStream>>();
+        var handlers = new List<Task>();
+        try
         {
-            NamedPipeServerStream pipe;
-            try
+            while (!ct.IsCancellationRequested)
             {
-                pipe = ProtectionPipeAcl.CreateListeningStream(_pipeName, first);
-                first = false;
-            }
-            catch (Exception ex) when (!ex.IsFatal())
-            {
-                // Nom pris par un autre processus, ou ressource momentanément refusée :
-                // réessayer plutôt que d'abandonner l'IPC jusqu'à la prochaine relance.
-                createFailures++;
-                AppLogger.Warn("ProtectionPipeServer", $"Création du pipe refusée (essai {createFailures})", ex);
-                var wait = TimeSpan.FromSeconds(Math.Min(30, 1 << Math.Min(createFailures, 5)));
-                try { await Task.Delay(wait, ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) { break; }
-                continue;
-            }
+                while (listeners.Count < ListeningInstances && !ct.IsCancellationRequested)
+                {
+                    NamedPipeServerStream pipe;
+                    try
+                    {
+                        pipe = ProtectionPipeAcl.CreateListeningStream(_pipeName, first);
+                        first = false;
+                        createFailures = 0;
+                    }
+                    catch (Exception ex) when (!ex.IsFatal())
+                    {
+                        // Nom pris ou ressource refusée : on réessaie, sans lâcher les instances
+                        // déjà en écoute. Seul l'échec de toutes les instances retarde la boucle.
+                        createFailures++;
+                        AppLogger.Warn("ProtectionPipeServer", $"Création du pipe refusée (essai {createFailures})", ex);
+                        break;
+                    }
 
-            createFailures = 0;
+                    Interlocked.Increment(ref _listening);
+                    listeners.Add(WaitForOneAsync(pipe, ct));
+                }
 
-            try
-            {
-                await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                await DisposePipeAsync(pipe).ConfigureAwait(false);
-                break;
-            }
-            catch (Exception ex) when (!ex.IsFatal())
-            {
-                AppLogger.Warn("ProtectionPipeServer", "ListenLoop", ex);
-                await DisposePipeAsync(pipe).ConfigureAwait(false);
-                try { await Task.Delay(250, ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) { break; }
-                continue;
-            }
+                if (listeners.Count == 0)
+                {
+                    Volatile.Write(ref _starved, 1);
+                    var wait = TimeSpan.FromMilliseconds(Math.Min(1000, 50 * Math.Max(1, createFailures)));
+                    try { await Task.Delay(wait, ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { break; }
+                    continue;
+                }
 
-            var accepted = pipe;
-            var account = NamedPipeClientAccess.GetClientAccount(accepted);
-            if (!TryReserveClientSlot(account))
-            {
-                // Au-delà des places d'analyse et de leur marge : la requête est lue.
-                // Un scan_buffer de ce compte est bloqué, pas laissé passer.
-                inflight.Add(RejectBusyAsync(accepted, ct));
-            }
-            else
-            {
-                inflight.Add(HandleAndDisposeAsync(accepted, account, ct));
-            }
+                var ready = await Task.WhenAny(listeners).ConfigureAwait(false);
+                listeners.Remove(ready);
+                NamedPipeServerStream connected;
+                try
+                {
+                    connected = await ready.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex) when (!ex.IsFatal())
+                {
+                    AppLogger.Debug("ProtectionPipeServer", "Acceptation : " + ex.Message);
+                    continue;
+                }
 
-            inflight.RemoveAll(t => t.IsCompleted);
-            if (inflight.Count >= MaxConcurrentClients)
-                await Task.WhenAny(inflight).ConfigureAwait(false);
+                // Remplacer l'instance prise avant de la retirer du compte : une autre
+                // reste en écoute pendant ce remplacement.
+                while (listeners.Count < ListeningInstances && !ct.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var replacement = ProtectionPipeAcl.CreateListeningStream(_pipeName, first);
+                        first = false;
+                        Interlocked.Increment(ref _listening);
+                        listeners.Add(WaitForOneAsync(replacement, ct));
+                    }
+                    catch (Exception ex) when (!ex.IsFatal())
+                    {
+                        AppLogger.Warn("ProtectionPipeServer", "Remplacement d'instance refusé", ex);
+                        break;
+                    }
+                }
+
+                Interlocked.Decrement(ref _listening);
+
+                // Le plafond se traite après l'acceptation. On ne l'attend pas ici :
+                // les autres instances restent en écoute, et celle qui vient d'être prise est remplacée.
+                var account = NamedPipeClientAccess.GetClientAccount(connected);
+                handlers.Add(account is NamedPipeClientAccess.SelfAccount or NamedPipeClientAccess.SystemAccount
+                    ? HandleAndDisposeAsync(connected, account, ct)
+                    : AcceptLimitedAsync(connected, account, ct));
+                if (handlers.Count > 128)
+                    handlers.RemoveAll(t => t.IsCompleted);
+            }
         }
+        finally
+        {
+            try { await Task.WhenAll(listeners).ConfigureAwait(false); }
+            catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Debug("ProtectionPipeServer", "Fin des écoutes : " + ex.Message); }
+            try { await Task.WhenAll(handlers).ConfigureAwait(false); }
+            catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Debug("ProtectionPipeServer", $"Fin d'écoute : {ex.Message}"); }
+        }
+    }
 
-        try { await Task.WhenAll(inflight).ConfigureAwait(false); }
-        catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Debug("ProtectionPipeServer", $"Fin d'écoute : {ex.Message}"); }
+    private async Task<NamedPipeServerStream> WaitForOneAsync(NamedPipeServerStream pipe, CancellationToken ct)
+    {
+        try
+        {
+            await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
+            return pipe;
+        }
+        catch
+        {
+            Interlocked.Decrement(ref _listening);
+            await DisposePipeAsync(pipe).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Compte extérieur à l'hôte. Quatre connexions muettes au plus, 200 ms pour le premier
+    /// JSON. Au-delà, un <c>scan_buffer</c> de ce compte est bloqué. Ces tâches ne comptent
+    /// pas dans le plafond des analyses, et la boucle d'écoute ne les attend pas.
+    /// </summary>
+    private async Task AcceptLimitedAsync(NamedPipeServerStream pipe, string account, CancellationToken ct)
+    {
+        var heldSilent = TryBeginSilent(account);
+        var overflow = !heldSilent;
+        if (overflow)
+            NoteAccountSaturated(account);
+        try
+        {
+            string? text = null;
+            using (var read = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                read.CancelAfter(SilentFirstByteTimeout);
+                try
+                {
+                    text = await ProtectionPipeJsonFraming.ReadJsonPayloadAsync(pipe, read.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!ex.IsFatal())
+                {
+                    text = null;
+                    AppLogger.Debug("ProtectionPipeServer", "Connexion sans requête : " + ex.Message);
+                }
+            }
+
+            if (heldSilent)
+            {
+                EndSilent(account);
+                heldSilent = false;
+            }
+
+            if (string.IsNullOrEmpty(text))
+                return;
+
+            var request = JsonSerializer.Deserialize<ProtectionPipeRequest>(text, JsonOptions);
+            var scan = request?.Operation == ProtectionPipeOperations.ScanBuffer;
+            var saturated = overflow || AccountIsSaturated(account);
+            var atCap = Volatile.Read(ref _promoted) >= MaxConcurrentClients;
+            if (saturated || atCap || !TryReserveClientSlot(account))
+            {
+                if (saturated && scan)
+                    NoteAccountSaturated(account);
+                var response = saturated && scan
+                    ? NoteAmsiRateLimit()
+                    : ProtectionPipeResponse.Error("Trop de requêtes simultanées pour ce compte");
+                await WriteResponseAsync(pipe, response, ct, TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                return;
+            }
+
+            Interlocked.Increment(ref _promoted);
+            try
+            {
+                var verified = NamedPipeClientAccess.GetImpersonatedClientSid(pipe) ?? NamedPipeClientAccess.UnknownAccount;
+                var response = request == null
+                    ? ProtectionPipeResponse.Error("Requête refusée")
+                    : Dispatch(request, pipe, verified);
+                await WriteResponseAsync(pipe, response, ct, ResponseWriteTimeout).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _promoted);
+                ReleaseClientSlot(account);
+            }
+        }
+        finally
+        {
+            if (heldSilent)
+                EndSilent(account);
+            await DisposePipeAsync(pipe).ConfigureAwait(false);
+        }
+    }
+
+    private async Task WriteResponseAsync(NamedPipeServerStream pipe, ProtectionPipeResponse response, CancellationToken ct, TimeSpan budget)
+    {
+        var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(response, JsonOptions));
+        using var write = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        write.CancelAfter(budget);
+        try
+        {
+            await pipe.WriteAsync(bytes, write.Token).ConfigureAwait(false);
+            await pipe.FlushAsync(write.Token).ConfigureAwait(false);
+            await WaitForClientReadAsync(pipe, write.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!ex.IsFatal())
+        {
+            AppLogger.Debug("ProtectionPipeServer", "Réponse non lue : " + ex.Message);
+        }
+    }
+
+    private bool TryBeginSilent(string account)
+    {
+        lock (_silentByAccount)
+        {
+            _silentByAccount.TryGetValue(account, out var used);
+            if (used >= SilentConnectionsPerAccount)
+                return false;
+            _silentByAccount[account] = used + 1;
+            return true;
+        }
+    }
+
+    private void EndSilent(string account)
+    {
+        lock (_silentByAccount)
+        {
+            if (!_silentByAccount.TryGetValue(account, out var used))
+                return;
+            if (used <= 1)
+                _silentByAccount.Remove(account);
+            else
+                _silentByAccount[account] = used - 1;
+        }
+    }
+
+    private void NoteAccountSaturated(string account)
+    {
+        lock (_silentByAccount)
+            _saturatedUntilTicks[account] = DateTime.UtcNow.Ticks + TimeSpan.TicksPerSecond;
+    }
+
+    private bool AccountIsSaturated(string account)
+    {
+        lock (_silentByAccount)
+        {
+            _silentByAccount.TryGetValue(account, out var silent);
+            _saturatedUntilTicks.TryGetValue(account, out var until);
+            return silent >= SilentConnectionsPerAccount || DateTime.UtcNow.Ticks < until;
+        }
     }
 
     private async Task HandleAndDisposeAsync(NamedPipeServerStream pipe, string account, CancellationToken ct)
@@ -193,44 +391,6 @@ public sealed class ProtectionPipeServer : IDisposable
         try
         {
             await HandleClientAsync(pipe, account, ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            ReleaseClientSlot(account);
-            await DisposePipeAsync(pipe).ConfigureAwait(false);
-        }
-    }
-
-    private async Task RejectBusyAsync(NamedPipeServerStream pipe, CancellationToken ct)
-    {
-        try
-        {
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            deadline.CancelAfter(TimeSpan.FromSeconds(1));
-            ProtectionPipeResponse response;
-            try
-            {
-                var text = await ProtectionPipeJsonFraming.ReadJsonPayloadAsync(pipe, deadline.Token).ConfigureAwait(false);
-                var request = JsonSerializer.Deserialize<ProtectionPipeRequest>(text, JsonOptions);
-                // Le compte tient déjà toutes ses connexions : son scan_buffer est bloqué.
-                // Une autre opération (statut, politique) reste une erreur, pas une menace.
-                response = request?.Operation == ProtectionPipeOperations.ScanBuffer
-                    ? NoteAmsiRateLimit()
-                    : ProtectionPipeResponse.Error("Trop de requêtes simultanées pour ce compte");
-            }
-            catch (Exception ex) when (!ex.IsFatal())
-            {
-                response = ProtectionPipeResponse.Error("Trop de requêtes simultanées pour ce compte");
-                AppLogger.Debug("ProtectionPipeServer", "Refus client occupé : " + ex.Message);
-            }
-
-            var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(response, JsonOptions));
-            await pipe.WriteAsync(bytes, deadline.Token).ConfigureAwait(false);
-            await WaitForClientReadAsync(pipe, deadline.Token).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (!ex.IsFatal())
-        {
-            AppLogger.Debug("ProtectionPipeServer", "Refus client occupé : " + ex.Message);
         }
         finally
         {

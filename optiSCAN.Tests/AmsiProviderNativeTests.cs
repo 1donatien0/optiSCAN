@@ -137,5 +137,74 @@ public sealed class AmsiProviderNativeTests
         Assert.Equal(0, provider.Scan(new BufferStream(Array.Empty<byte>(), "test"), out var empty));
         Assert.Equal(AmsiResultNotDetected, empty);
         provider.CloseSession(1);
+
+        // Service arrêté : un tube présent mais occupé reste « non détecté », et vite.
+        // Le cas « service en cours + ERROR_PIPE_BUSY » bloque ; il est décidé par l'export,
+        // le gestionnaire de services ne se laisse pas simuler.
+        var busy = HoldBusyProtectionPipe();
+        try
+        {
+            var again = Stopwatch.StartNew();
+            Assert.Equal(0, provider.Scan(new BufferStream(Encoding.UTF8.GetBytes("Write-Output 'bonjour'"), "PowerShell"), out var held));
+            again.Stop();
+            Assert.Equal(AmsiResultNotDetected, held);
+            Assert.True(again.Elapsed < TimeSpan.FromSeconds(2), "service arrêté : pas de réessai de 3 s (" + again.Elapsed + ")");
+        }
+        finally
+        {
+            busy?.Dispose();
+        }
+
+        var classify = NativeLibrary.TryGetExport(module, "OptiscanClassifyPipeBusy", out var classifyPtr)
+            ? Marshal.GetDelegateForFunctionPointer<ClassifyPipeBusyFn>(classifyPtr)
+            : null;
+        if (classify == null)
+            return; // DLL compilée avant ce correctif.
+
+        const uint ErrorFileNotFound = 2;
+        const uint ErrorSemTimeout = 121;
+        const uint ErrorPipeBusy = 231;
+        Assert.Equal(1, classify(1, ErrorPipeBusy));
+        Assert.Equal(1, classify(1, ErrorSemTimeout));
+        Assert.Equal(0, classify(0, ErrorPipeBusy));
+        Assert.Equal(0, classify(0, ErrorSemTimeout));
+        Assert.Equal(0, classify(1, ErrorFileNotFound));
+        Assert.Equal(0, classify(0, ErrorFileNotFound));
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ClassifyPipeBusyFn(int serviceRunning, uint error);
+
+    /// <summary>Une instance du vrai nom de tube, déjà prise : WaitNamedPipe voit un tube occupé.</summary>
+    private static IDisposable? HoldBusyProtectionPipe()
+    {
+        try
+        {
+            var server = new System.IO.Pipes.NamedPipeServerStream(
+                "optiSCAN_Protection",
+                System.IO.Pipes.PipeDirection.InOut,
+                1,
+                System.IO.Pipes.PipeTransmissionMode.Byte,
+                System.IO.Pipes.PipeOptions.Asynchronous);
+            var client = new System.IO.Pipes.NamedPipeClientStream(".", "optiSCAN_Protection", System.IO.Pipes.PipeDirection.InOut);
+            var accept = server.WaitForConnectionAsync();
+            client.Connect(2000);
+            accept.GetAwaiter().GetResult();
+            return new BusyPipe(server, client);
+        }
+        catch (Exception)
+        {
+            // Le service réel tient déjà ce nom : on ne le dispute pas.
+            return null;
+        }
+    }
+
+    private sealed class BusyPipe(System.IO.Pipes.NamedPipeServerStream server, System.IO.Pipes.NamedPipeClientStream client) : IDisposable
+    {
+        public void Dispose()
+        {
+            client.Dispose();
+            server.Dispose();
+        }
     }
 }

@@ -7,8 +7,9 @@
 // et YARA dans leur AppContainer.
 //
 // Règles imposées par le contexte d'exécution (le fournisseur vit dans des processus tiers) :
-//   - aucune exception C++ ne sort d'une méthode COM ; un échec rend « propre » (fail-open) :
-//     un service arrêté ne doit jamais bloquer PowerShell ;
+//   - aucune exception C++ ne sort d'une méthode COM ; un service arrêté, un tube absent
+//     ou une erreur d'analyse rend « propre » (fail-open). Si le service tourne et que
+//     le tube reste occupé, le contenu est bloqué ;
 //   - délais courts et bornés (voir pipe_client.cpp) ;
 //   - aucun état global mutable hors compteurs atomiques.
 
@@ -94,9 +95,8 @@ namespace
         return "amsi_content.txt";
     }
 
-    // Réponse du service : menace seulement si « ok » est vrai et « clean » faux. Une erreur
-    // (service occupé, limite de débit, scan incomplet) rend « propre » : jamais de blocage
-    // sur un défaut d'optiSCAN.
+    // Réponse du service : menace si « ok » est vrai et « clean » faux (y compris AMSI.RateLimit).
+    // Une erreur d'analyse rend « propre ». Le tube occupé alors que le service tourne bloque.
     bool IsThreatResponse(const std::string& response)
     {
         return response.find("\"ok\":true") != std::string::npos
@@ -177,8 +177,9 @@ public:
                 request += R"("})";
 
                 std::string response;
-                if (optiscan::ipc::ScanBufferViaPipe(optiscan::ids::kProtectionPipePath, request, response)
-                    && IsThreatResponse(response))
+                const auto fate = optiscan::ipc::ScanBufferViaPipe(optiscan::ids::kProtectionPipePath, request, response);
+                if (fate == optiscan::ipc::PipeFate::Block
+                    || (fate == optiscan::ipc::PipeFate::Ok && IsThreatResponse(response)))
                 {
                     *result = AMSI_RESULT_DETECTED;
                     return S_OK;

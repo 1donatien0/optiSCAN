@@ -17,8 +17,7 @@ namespace optiscan::ipc {
 
 namespace {
 
-// Attente d'une instance libre du tube : courte, le service répond en quelques millisecondes.
-// Sans service installé, le tube n'existe pas et l'échec est immédiat.
+// Une tentative. Le service qui tourne est réessayé dans le budget kIoTimeoutMs.
 constexpr DWORD kConnectTimeoutMs = 250;
 // Analyse d'un contenu (clamd + YARA dans l'AppContainer) : au-delà, le contenu passe.
 constexpr DWORD kIoTimeoutMs = 3000;
@@ -37,6 +36,25 @@ bool WaitIo(HANDLE pipe, OVERLAPPED& ov, BOOL started, DWORD& transferred)
         return false;
     }
     return true;
+}
+
+bool ServiceIsRunning()
+{
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!scm)
+        return false;
+    bool running = false;
+    SC_HANDLE service = OpenServiceW(scm, kServiceName, SERVICE_QUERY_STATUS);
+    if (service)
+    {
+        SERVICE_STATUS_PROCESS status{};
+        DWORD needed = 0;
+        if (QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&status), sizeof(status), &needed))
+            running = status.dwCurrentState == SERVICE_RUNNING;
+        CloseServiceHandle(service);
+    }
+    CloseServiceHandle(scm);
+    return running;
 }
 
 DWORD QueryServiceProcessId()
@@ -137,24 +155,9 @@ bool IsTrustedServer(HANDLE pipe)
 
 } // namespace
 
-bool ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonRequest, std::string& jsonResponse)
+bool Exchange(HANDLE pipe, HANDLE event, const std::string& jsonRequest, std::string& jsonResponse)
 {
-    if (!WaitNamedPipeW(pipeName, kConnectTimeoutMs))
-        return false;
-
-    HANDLE pipe = CreateFileW(
-        pipeName,
-        GENERIC_READ | GENERIC_WRITE,
-        0,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-        nullptr);
-    if (pipe == INVALID_HANDLE_VALUE)
-        return false;
-
     bool ok = false;
-    HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (event != nullptr && IsTrustedServer(pipe))
     {
         DWORD mode = PIPE_READMODE_BYTE;
@@ -196,10 +199,78 @@ bool ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonRequest, 
         }
     }
 
-    if (event != nullptr)
-        CloseHandle(event);
-    CloseHandle(pipe);
     return ok;
 }
 
+} // namespace
+
+int ClassifyPipeBusy(int serviceRunning, unsigned long error)
+{
+    if (!serviceRunning)
+        return 0;
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+        return 0;
+    if (error == ERROR_PIPE_BUSY || error == ERROR_SEM_TIMEOUT)
+        return 1;
+    return 0;
+}
+
+PipeFate ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonRequest, std::string& jsonResponse)
+{
+    const bool serviceUp = ServiceIsRunning();
+    const ULONGLONG deadline = GetTickCount64() + kIoTimeoutMs;
+    DWORD lastError = ERROR_SUCCESS;
+
+    for (;;)
+    {
+        const ULONGLONG now = GetTickCount64();
+        if (serviceUp && now >= deadline)
+            return ClassifyPipeBusy(1, lastError) ? PipeFate::Block : PipeFate::FailOpen;
+        const ULONGLONG left = deadline - now;
+        const DWORD slice = serviceUp
+            ? static_cast<DWORD>(left < kConnectTimeoutMs ? left : kConnectTimeoutMs)
+            : kConnectTimeoutMs;
+        if (!WaitNamedPipeW(pipeName, slice == 0 ? 1 : slice))
+        {
+            lastError = GetLastError();
+            if (!serviceUp)
+                return PipeFate::FailOpen;
+            if (GetTickCount64() >= deadline)
+                return ClassifyPipeBusy(1, lastError) ? PipeFate::Block : PipeFate::FailOpen;
+            continue;
+        }
+
+        HANDLE pipe = CreateFileW(
+            pipeName,
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+            nullptr);
+        if (pipe == INVALID_HANDLE_VALUE)
+        {
+            const DWORD err = GetLastError();
+            if (!serviceUp || GetTickCount64() >= deadline)
+                return (!serviceUp || !ClassifyPipeBusy(1, err)) ? PipeFate::FailOpen : PipeFate::Block;
+            continue;
+        }
+
+        HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        bool ok = false;
+        if (event != nullptr && IsTrustedServer(pipe))
+            ok = Exchange(pipe, event, jsonRequest, jsonResponse);
+        if (event != nullptr)
+            CloseHandle(event);
+        CloseHandle(pipe);
+        // Connecté : une erreur d'échange reste « non détecté ». Seul le tube occupé bloque.
+        return ok ? PipeFate::Ok : PipeFate::FailOpen;
+    }
+}
+
 } // namespace optiscan::ipc
+
+extern "C" __declspec(dllexport) int OptiscanClassifyPipeBusy(int serviceRunning, unsigned long error)
+{
+    return optiscan::ipc::ClassifyPipeBusy(serviceRunning, error);
+}

@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using System.Diagnostics;
+using optiSCAN.Services;
+
+namespace optiSCAN.Tests;
+
+/// <summary>L'écoute ne s'arrête pas pendant un flot de connexions muettes.</summary>
+public sealed class AmsiListenTests
+{
+    [Fact]
+    public async Task A_flood_of_silent_connections_still_rate_limits_another_process()
+    {
+        var pipeName = "optiSCAN_Listen_" + Guid.NewGuid().ToString("N");
+        var server = new ProtectionPipeServer(
+            new ScanOrchestrator((ClamAvEngine?)null, (YaraEngine?)null),
+            pipeName,
+            enableScanBuffer: true);
+        server.Start();
+        var directory = Path.Combine(Path.GetTempPath(), "optiscan-listen-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var floodPath = Path.Combine(directory, "flood.ps1");
+        var scanPath = Path.Combine(directory, "scan.ps1");
+        File.WriteAllText(floodPath, FloodScript);
+        File.WriteAllText(scanPath, ScanScript);
+        Process? flood = null;
+        Process? scan = null;
+        var minListening = int.MaxValue;
+        var stop = 0;
+        try
+        {
+            var ready = DateTime.UtcNow.AddSeconds(5);
+            while (server.ListeningNow < ProtectionPipeServer.ListeningInstances && DateTime.UtcNow < ready)
+                await Task.Delay(20);
+            Assert.True(server.ListeningNow >= ProtectionPipeServer.ListeningInstances);
+
+            var sampling = Task.Run(async () =>
+            {
+                while (Volatile.Read(ref stop) == 0)
+                {
+                    var now = server.ListeningNow;
+                    if (now < minListening)
+                        minListening = now;
+                    await Task.Delay(15);
+                }
+            });
+
+            flood = StartScript(floodPath, pipeName);
+            var sawReady = false;
+            var until = DateTime.UtcNow.AddSeconds(15);
+            while (DateTime.UtcNow < until)
+            {
+                var line = await flood.StandardOutput.ReadLineAsync();
+                if (line == null)
+                    break;
+                if (line.Contains("ready", StringComparison.Ordinal))
+                {
+                    sawReady = true;
+                    break;
+                }
+            }
+
+            Assert.True(sawReady, "le flot n'a pas ouvert ses connexions muettes");
+            await Task.Delay(300);
+            scan = StartScript(scanPath, pipeName);
+            var output = await scan.StandardOutput.ReadToEndAsync();
+            Assert.True(scan.WaitForExit(5000));
+            Assert.Contains("AMSI.RateLimit", output, StringComparison.Ordinal);
+            Assert.Contains("\"clean\":false", output, StringComparison.Ordinal);
+            Assert.DoesNotContain("Trop de requêtes simultanées", output, StringComparison.Ordinal);
+            var ms = ParseMs(output);
+            Assert.True(ms < 3000, "réponse en " + ms + " ms");
+            Assert.False(server.AcceptLoopStarved);
+
+            Volatile.Write(ref stop, 1);
+            await sampling;
+            Assert.True(minListening >= 1, "instances en écoute descendues à " + minListening);
+        }
+        finally
+        {
+            Volatile.Write(ref stop, 1);
+            TryKill(flood);
+            TryKill(scan);
+            await server.StopAsync();
+            server.Dispose();
+            try { Directory.Delete(directory, true); } catch (IOException) { }
+        }
+    }
+
+    private static int ParseMs(string output)
+    {
+        var line = output.Split('\n').First(static l => l.TrimStart().StartsWith("ms=", StringComparison.Ordinal));
+        return int.Parse(line.Trim().AsSpan(3), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static Process StartScript(string path, string pipeName)
+    {
+        var process = new Process
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + path + "\" \"" + pipeName + "\"",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            },
+        };
+        Assert.True(process.Start());
+        return process;
+    }
+
+    private static void TryKill(Process? process)
+    {
+        if (process == null)
+            return;
+        try
+        {
+            if (!process.HasExited)
+                process.Kill();
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private const string FloodScript = """
+        param($name)
+        $clients = @()
+        for ($i = 0; $i -lt 15; $i++) {
+          $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, ([System.IO.Pipes.PipeDirection]::InOut))
+          $c.Connect(5000)
+          $clients += $c
+        }
+        Write-Output 'ready'
+        $end = [DateTime]::UtcNow.AddSeconds(6)
+        while ([DateTime]::UtcNow -lt $end) {
+          try {
+            $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, ([System.IO.Pipes.PipeDirection]::InOut))
+            $c.Connect(500)
+            $clients += $c
+          } catch {}
+        }
+        """;
+
+    private const string ScanScript = """
+        param($name)
+        $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, ([System.IO.Pipes.PipeDirection]::InOut))
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $c.Connect(3000)
+        $json = '{"proto":1,"op":"scan_buffer","buffer_b64":"R2V0LURhdGU=","content_name":"amsi_content.ps1"}'
+        $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+        $c.Write($bytes, 0, $bytes.Length)
+        $c.Flush()
+        $buf = New-Object byte[] 8192
+        $n = $c.Read($buf, 0, $buf.Length)
+        $sw.Stop()
+        Write-Output ('ms=' + $sw.ElapsedMilliseconds)
+        if ($n -gt 0) { Write-Output ([Text.Encoding]::UTF8.GetString($buf, 0, $n)) }
+        """;
+}
