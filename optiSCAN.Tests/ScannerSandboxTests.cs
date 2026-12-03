@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
 using System.IO;
+using optiSCAN.Platform;
 using optiSCAN.Services;
 
 namespace optiSCAN.Tests;
@@ -9,7 +10,7 @@ namespace optiSCAN.Tests;
 [CollectionDefinition("ScannerSandbox", DisableParallelization = true)]
 public sealed class ScannerSandboxCollection;
 
-/// <summary>R5 : yara, yarac et clamscan confinés sous SYSTEM.</summary>
+/// <summary>R5 : yara, yarac et clamscan confinés dès que le jeton est élevé.</summary>
 [Collection("ScannerSandbox")]
 public sealed class ScannerSandboxTests : IDisposable
 {
@@ -51,6 +52,20 @@ public sealed class ScannerSandboxTests : IDisposable
         var line = ScannerProcess.BuildCommandLine("C:\\t\\yara64.exe", args);
         var parsed = NativeArgv.Parse(line);
         Assert.Equal(new[] { "C:\\t\\yara64.exe" }.Concat(args), parsed);
+    }
+
+    [Theory]
+    [InlineData(ProcessTrust.User, false)]
+    [InlineData(ProcessTrust.ElevatedAdministrator, true)]
+    [InlineData(ProcessTrust.System, true)]
+    public void Confinement_follows_the_trust(ProcessTrust trust, bool required) =>
+        Assert.Equal(required, ScannerSandbox.RequiredFor(trust));
+
+    [Fact]
+    public void Work_directory_stays_in_temp_when_the_test_override_is_set()
+    {
+        ScannerSandbox.OverrideRequired = true;
+        Assert.StartsWith(Path.GetTempPath(), ScannerSandbox.WorkDirectory, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

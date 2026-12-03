@@ -4,10 +4,11 @@ using System.IO;
 namespace optiSCAN.Services;
 
 /// <summary>
-/// Copies d'analyse pour les analyseurs confinés. Sous SYSTEM, <c>yara</c> et <c>clamscan</c>
-/// ne lisent que le dossier des copies (<see cref="ScanStaging"/>) : une cible ailleurs (clé USB,
-/// dossier d'un compte) est d'abord copiée par le service, puis la copie est analysée et les
-/// résultats rapportés au chemin d'origine.
+/// Copies d'analyse pour les analyseurs confinés. Quand le jeton est élevé, <c>yara</c> et
+/// <c>clamscan</c> ne lisent que le dossier des copies (<see cref="ScanStaging"/>) : une cible
+/// ailleurs (clé USB, dossier d'un compte) est d'abord copiée, puis la copie est analysée et les
+/// résultats rapportés au chemin d'origine. Au-delà de 256 Mo, le fichier n'est pas copié et le
+/// scan signale une lacune de couverture.
 /// </summary>
 internal static class SandboxStaging
 {

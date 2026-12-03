@@ -37,6 +37,14 @@ public static class SessionPaths
             ? Path.Combine(elevatedRoot, "rules")
             : localRules;
 
+    public static string ScannerWorkDirectory(ProcessTrust trust, string programData, string elevatedRoot, string userTempWork) =>
+        trust switch
+        {
+            ProcessTrust.System => Path.Combine(programData, "scanner-work"),
+            ProcessTrust.ElevatedAdministrator => Path.Combine(elevatedRoot, "scanner-work"),
+            _ => userTempWork,
+        };
+
     public static string ScanStagingDirectory(ProcessTrust trust, string programData, string elevatedRoot, string userTempStaging) =>
         trust switch
         {

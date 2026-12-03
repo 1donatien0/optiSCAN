@@ -39,6 +39,8 @@ public sealed class ProcessTrustLevelTests
         var database = SessionPaths.ClamAvDatabaseDirectory(trust, programData, elevated, userDatabase);
         var rules = SessionPaths.YaraRulesDirectory(trust, elevated, localRules);
         var staging = SessionPaths.ScanStagingDirectory(trust, programData, elevated, tempStaging);
+        const string tempWork = @"C:\Users\u\AppData\Local\Temp\optiscan_scanner-work";
+        var work = SessionPaths.ScannerWorkDirectory(trust, programData, elevated, tempWork);
 
         switch (trust)
         {
@@ -48,6 +50,7 @@ public sealed class ProcessTrustLevelTests
                 Assert.Equal(Path.Combine(elevated, "clamav", "database"), database);
                 Assert.Equal(Path.Combine(elevated, "rules"), rules);
                 Assert.Equal(Path.Combine(elevated, "scan-staging"), staging);
+                Assert.Equal(Path.Combine(elevated, "scanner-work"), work);
                 break;
             case ProcessTrust.System:
                 Assert.Equal(programData, container);
@@ -55,6 +58,7 @@ public sealed class ProcessTrustLevelTests
                 Assert.Equal(Path.Combine(programData, "clamav", "database"), database);
                 Assert.Equal(localRules, rules);
                 Assert.Equal(Path.Combine(programData, "scan-staging"), staging);
+                Assert.Equal(Path.Combine(programData, "scanner-work"), work);
                 break;
             default:
                 Assert.Equal(local, container);
@@ -62,6 +66,7 @@ public sealed class ProcessTrustLevelTests
                 Assert.Equal(userDatabase, database);
                 Assert.Equal(localRules, rules);
                 Assert.Equal(tempStaging, staging);
+                Assert.Equal(tempWork, work);
                 break;
         }
     }
@@ -81,6 +86,7 @@ public sealed class ProcessTrustLevelTests
             SessionPaths.ClamAvDatabaseDirectory(trust, Path.Combine(programData, "optiSCAN"), elevated, Path.Combine(local, "clamav", "database")),
             SessionPaths.YaraRulesDirectory(trust, elevated, Path.Combine(local, "rules")),
             SessionPaths.ScanStagingDirectory(trust, Path.Combine(programData, "optiSCAN"), elevated, temp),
+            SessionPaths.ScannerWorkDirectory(trust, Path.Combine(programData, "optiSCAN"), elevated, Path.Combine(Path.GetTempPath(), "optiscan_scanner-work")),
         };
 
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);

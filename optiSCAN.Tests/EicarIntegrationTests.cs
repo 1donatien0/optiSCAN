@@ -8,6 +8,7 @@ namespace optiSCAN.Tests;
 /// EICAR via la règle YARA embarquée <c>rules/test_rules.yar</c> (<c>EICAR_Test</c>).
 /// Ignore uniquement si <c>yara64.exe</c> est absent.
 /// </summary>
+[Collection("ScannerSandbox")]
 public sealed class EicarIntegrationTests : IDisposable
 {
     /// <summary>Chaîne attendue par <c>EICAR_Test</c> dans <c>test_rules.yar</c> (pas le fichier standard complet).</summary>
@@ -20,6 +21,10 @@ public sealed class EicarIntegrationTests : IDisposable
 
     public EicarIntegrationTests()
     {
+        // L'échantillon et les règles sont dans le dépôt. Un jeton élevé de CI confinerait yara
+        // et refuserait d'y accorder ces dossiers. La détection se vérifie en processus ordinaire ;
+        // le confinement est couvert par ScannerSandboxTests.
+        ScannerSandbox.OverrideRequired = false;
         _sampleDir = CreateSampleDirectory();
         _rulesDir = Path.Combine(_sampleDir, "rules");
         Directory.CreateDirectory(_rulesDir);
@@ -28,6 +33,7 @@ public sealed class EicarIntegrationTests : IDisposable
 
     public void Dispose()
     {
+        ScannerSandbox.OverrideRequired = null;
         try { Directory.Delete(_sampleDir, recursive: true); } catch { /* best effort */ }
     }
 

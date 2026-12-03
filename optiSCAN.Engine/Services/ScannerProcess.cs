@@ -31,13 +31,16 @@ internal sealed class ScannerLaunch
 }
 
 /// <summary>
-/// Processus d'analyseur (<c>yara</c>, <c>yarac</c>, <c>clamscan</c>). Sous SYSTEM, il est
-/// lancé dans l'AppContainer de clamd (<see cref="ScannerSandbox"/>) ; ailleurs, c'est un
-/// processus ordinaire du compte de l'utilisateur, qui n'a pas plus de droits que lui.
+/// Processus d'analyseur (<c>yara</c>, <c>yarac</c>, <c>clamscan</c>). Sous SYSTEM ou sous un
+/// administrateur élevé, il est lancé dans l'AppContainer de clamd (<see cref="ScannerSandbox"/>) ;
+/// un utilisateur standard reste un processus ordinaire, qui n'a pas plus de droits que lui.
 /// </summary>
 internal abstract class ScannerProcess : IDisposable
 {
-    /// <summary>Lance l'analyseur. Sous SYSTEM, un échec du confinement lève une exception.</summary>
+    /// <summary>
+    /// Lance l'analyseur. Si le confinement est requis, un échec lève une exception :
+    /// il n'y a pas de repli vers un processus élevé non confiné.
+    /// </summary>
     public static ScannerProcess Start(ScannerLaunch launch)
     {
         ArgumentNullException.ThrowIfNull(launch);
@@ -335,34 +338,51 @@ internal abstract class ScannerProcess : IDisposable
 /// <summary>Quand et où les analyseurs sont confinés.</summary>
 internal static class ScannerSandbox
 {
-    private static bool RunningAsSystem => ProcessTrustLevel.Current == ProcessTrust.System;
+    /// <summary>Vrai pour SYSTEM et pour un administrateur élevé. L'utilisateur standard reste dehors.</summary>
+    internal static bool RequiredFor(ProcessTrust trust) =>
+        trust is ProcessTrust.System or ProcessTrust.ElevatedAdministrator;
 
-    /// <summary>Remplace la détection du compte (tests).</summary>
+    /// <summary>Remplace la détection du compte (tests). Le dossier de travail reste alors dans %TEMP%.</summary>
     internal static bool? OverrideRequired { get; set; }
 
     /// <summary>
-    /// Vrai sous SYSTEM : les contenus analysés viennent d'autres comptes, un analyseur
-    /// compromis ne doit pas obtenir les droits du service.
+    /// Vrai quand le jeton est élevé : un analyseur compromis ne doit pas hériter de SYSTEM
+    /// ni d'un administrateur.
     /// </summary>
-    internal static bool IsRequired => OverrideRequired ?? RunningAsSystem;
+    internal static bool IsRequired => OverrideRequired ?? RequiredFor(ProcessTrustLevel.Current);
 
     private const string WorkFolderName = "scanner-work";
 
     /// <summary>
     /// Dossier où l'analyseur confiné peut écrire (listes de cibles, fichiers temporaires,
-    /// règles compilées). Sous SYSTEM : %ProgramData%\optiSCAN\scanner-work.
+    /// règles compilées). SYSTEM : %ProgramData%\optiSCAN\scanner-work.
+    /// Administrateur élevé : %ProgramData%\optiSCAN.Elevated\scanner-work.
+    /// Le forçage de test reste dans %TEMP%.
     /// </summary>
     internal static string WorkDirectory
     {
         get
         {
-            if (IsRequired && OverrideRequired == null)
+            var temp = Path.Combine(Path.GetTempPath(), "optiscan_" + WorkFolderName);
+            if (OverrideRequired != null)
+                return temp;
+
+            var trust = ProcessTrustLevel.Current;
+            if (trust == ProcessTrust.ElevatedAdministrator)
+            {
+                var elevated = TrustedRoot.ElevatedDirectory
+                    ?? throw new InvalidOperationException("La racine élevée protégée est indisponible.");
+                return SessionPaths.ScannerWorkDirectory(trust, OptiScanProgramData.DirectoryPath, elevated, temp);
+            }
+
+            if (trust == ProcessTrust.System)
             {
                 if (!OptiScanProgramData.EnsureTrusted())
                     throw new InvalidOperationException("Le stockage sécurisé du service est indisponible.");
-                return Path.Combine(OptiScanProgramData.DirectoryPath, WorkFolderName);
+                return SessionPaths.ScannerWorkDirectory(trust, OptiScanProgramData.DirectoryPath, OptiScanProgramData.DirectoryPath, temp);
             }
-            return Path.Combine(Path.GetTempPath(), "optiscan_" + WorkFolderName);
+
+            return temp;
         }
     }
 
