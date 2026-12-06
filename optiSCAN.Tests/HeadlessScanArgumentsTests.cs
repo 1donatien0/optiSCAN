@@ -12,6 +12,7 @@ public sealed class HeadlessScanArgumentsTests
     [InlineData(new[] { "--service-host" }, HeadlessScanArguments.Mode.ServiceHost)]
     [InlineData(new[] { "--clamd-broker" }, HeadlessScanArguments.Mode.ClamdBroker)]
     [InlineData(new[] { "--clamd-relay" }, HeadlessScanArguments.Mode.ClamdRelay)]
+    [InlineData(new[] { "--clamd-dial" }, HeadlessScanArguments.Mode.ClamdDial)]
     [InlineData(new[] { "--clamd-stub" }, HeadlessScanArguments.Mode.ClamdStub)]
     [InlineData(new[] { "--clear-defender-history" }, HeadlessScanArguments.Mode.ClearDefenderHistory)]
     [InlineData(new[] { "--guard" }, HeadlessScanArguments.Mode.Guard)]

@@ -15,6 +15,7 @@ namespace optiSCAN.Services
         public const string ApplyTweaks = "--apply-tweaks";
         public const string ClamdBroker = "--clamd-broker";
         public const string ClamdRelay = "--clamd-relay";
+        public const string ClamdDial = "--clamd-dial";
         public const string ClamdStub = "--clamd-stub";
         /// <summary>Lancé par la tâche de démarrage des versions antérieures : retire cette tâche (fonction supprimée).</summary>
         public const string ClearDefenderHistory = "--clear-defender-history";
@@ -22,7 +23,7 @@ namespace optiSCAN.Services
         public const string PushHostPolicy = "--push-host-policy";
         public const string ServiceQuarantine = "--service-quarantine";
 
-        public enum Mode { None, FullScan, QuickScan, Guard, Watchdog, ServiceHost, DefenderExclusions, RemoveDefenderExclusions, ApplyTweaks, ClamdBroker, ClamdRelay, ClamdStub, ClearDefenderHistory, CleanupLegacyDefenderExclusions, PushHostPolicy, ServiceQuarantine }
+        public enum Mode { None, FullScan, QuickScan, Guard, Watchdog, ServiceHost, DefenderExclusions, RemoveDefenderExclusions, ApplyTweaks, ClamdBroker, ClamdRelay, ClamdDial, ClamdStub, ClearDefenderHistory, CleanupLegacyDefenderExclusions, PushHostPolicy, ServiceQuarantine }
 
         public static Mode ParseMode(IReadOnlyList<string> args)
         {
@@ -44,6 +45,8 @@ namespace optiSCAN.Services
                     return Mode.ClamdBroker;
                 if (string.Equals(a, ClamdRelay, StringComparison.OrdinalIgnoreCase))
                     return Mode.ClamdRelay;
+                if (string.Equals(a, ClamdDial, StringComparison.OrdinalIgnoreCase))
+                    return Mode.ClamdDial;
                 if (string.Equals(a, ClamdStub, StringComparison.OrdinalIgnoreCase))
                     return Mode.ClamdStub;
                 if (string.Equals(a, ClearDefenderHistory, StringComparison.OrdinalIgnoreCase))
@@ -114,20 +117,37 @@ namespace optiSCAN.Services
             return false;
         }
 
-        public static bool TryParseClamdRelay(IReadOnlyList<string> args, out int port, out int parentPid, out string controlFile)
+        public static bool TryParseClamdRelay(IReadOnlyList<string> args, out string controlFile)
         {
-            port = 0;
-            parentPid = 0;
             controlFile = string.Empty;
             for (var i = 0; i < args.Count; i++)
             {
                 if (!string.Equals(args[i], ClamdRelay, StringComparison.OrdinalIgnoreCase))
                     continue;
+                if (i + 1 >= args.Count)
+                    return false;
+                controlFile = args[i + 1];
+                return !string.IsNullOrWhiteSpace(controlFile);
+            }
+            return false;
+        }
+
+        public static bool TryParseClamdDial(IReadOnlyList<string> args, out int port, out string dialFile, out string controlFile)
+        {
+            port = 0;
+            dialFile = string.Empty;
+            controlFile = string.Empty;
+            for (var i = 0; i < args.Count; i++)
+            {
+                if (!string.Equals(args[i], ClamdDial, StringComparison.OrdinalIgnoreCase))
+                    continue;
                 if (i + 3 >= args.Count)
                     return false;
+                dialFile = args[i + 2];
                 controlFile = args[i + 3];
                 return int.TryParse(args[i + 1], out port)
-                    && int.TryParse(args[i + 2], out parentPid)
+                    && port is > 0 and < 65536
+                    && !string.IsNullOrWhiteSpace(dialFile)
                     && !string.IsNullOrWhiteSpace(controlFile);
             }
             return false;

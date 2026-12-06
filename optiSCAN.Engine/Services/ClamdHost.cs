@@ -135,13 +135,11 @@ namespace optiSCAN.Services
                         var sid = allowed;
                         _relay = ClamdIsolation.Start(
                             brokerExe,
-                            "--clamd-relay " + _port.ToString(CultureInfo.InvariantCulture)
-                                + " " + Environment.ProcessId.ToString(CultureInfo.InvariantCulture)
-                                + " \"" + controlFile + "\"",
+                            "--clamd-relay \"" + controlFile + "\"",
                             Path.GetDirectoryName(brokerExe) ?? work,
-                            network: true,
+                            network: false,
                             writableDirectories: new[] { Path.GetDirectoryName(conf)! });
-                        if (_relay == null)
+                        if (_relay == null || !channel.TryStartDialer(brokerExe, Path.GetDirectoryName(brokerExe) ?? work, _port))
                         {
                             StopProcessLocked();
                             return false;
@@ -292,6 +290,7 @@ namespace optiSCAN.Services
             try
             {
                 try { _brokerStop?.Cancel(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* déjà libéré */ }
+                _channel?.StopDialer();
                 if (_relay is { HasExited: false })
                 {
                     _relay.Kill(entireProcessTree: true);

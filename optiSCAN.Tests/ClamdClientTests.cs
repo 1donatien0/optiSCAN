@@ -141,12 +141,13 @@ public sealed class ClamdClientTests
             stub = ClamdIsolation.Start(exe!, "--clamd-stub " + port.ToString(), work, network: true, writableDirectories: new[] { work });
             broker = ClamdIsolation.Start(
                 exe!,
-                "--clamd-relay " + port.ToString() + " " + Environment.ProcessId.ToString() + " \"" + controlFile + "\"",
+                "--clamd-relay \"" + controlFile + "\"",
                 work,
-                network: true,
+                network: false,
                 writableDirectories: new[] { work });
             Assert.NotNull(stub);
             Assert.NotNull(broker);
+            Assert.True(channel!.TryStartDialer(exe!, work, port));
             serve = ClamdBroker.ServeAsync(pipe, sid!, () => channel.OpenData(broker!), stop.Token);
 
             var relayed = false;

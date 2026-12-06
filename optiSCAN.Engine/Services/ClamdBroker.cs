@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
+using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 
 namespace optiSCAN.Services;
 
@@ -244,13 +248,12 @@ internal static class ClamdBroker
 }
 
 /// <summary>
-/// Le conteneur reçoit des handles déjà ouverts. Il n'ouvre pas le tube par son nom.
+/// Le conteneur reçoit des handles déjà ouverts. Il n'ouvre ni le tube ni une socket.
 /// </summary>
 internal static class ClamdRelay
 {
-    internal static void Run(int port, int parentPid, string controlFile)
+    internal static void Run(string controlFile)
     {
-        _ = parentPid;
         var seen = 0;
         while (HostHolding(controlFile))
         {
@@ -265,16 +268,20 @@ internal static class ClamdRelay
             var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             while (seen < lines.Length)
             {
-                if (long.TryParse(lines[seen], out var value) && value > 0)
+                var parts = lines[seen].Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length == 2
+                    && long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var pipeValue)
+                    && pipeValue > 0
+                    && ClamdSocketHandoff.TryDecode(parts[1], out var protocol))
                 {
                     try
                     {
-                        var dataHandle = new Microsoft.Win32.SafeHandles.SafePipeHandle(new IntPtr(value), ownsHandle: true);
+                        var dataHandle = new Microsoft.Win32.SafeHandles.SafePipeHandle(new IntPtr(pipeValue), ownsHandle: true);
                         var data = new NamedPipeClientStream(PipeDirection.InOut, false, true, dataHandle);
                         var file = controlFile;
                         _ = Task.Run(() =>
                         {
-                            try { Pump(data, port, file); }
+                            try { Pump(data, protocol, file); }
                             catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Error("ClamdBroker", "Pump failed", ex); }
                         });
                     }
@@ -290,38 +297,21 @@ internal static class ClamdRelay
         }
     }
 
-    private static void Pump(NamedPipeClientStream pipe, int port, string controlFile)
+    private static void Pump(NamedPipeClientStream pipe, byte[] protocol, string controlFile)
     {
-        TcpClient? tcp = null;
         try
         {
-            var connected = false;
-            for (var i = 0; i < 80 && !connected && HostHolding(controlFile); i++)
+            using var socket = ClamdSocketHandoff.Adopt(protocol);
+            if (socket == null || socket.RemoteEndPoint is not IPEndPoint end || !IPAddress.IsLoopback(end.Address))
             {
-                tcp?.Dispose();
-                tcp = new TcpClient();
-                try
-                {
-                    var attempt = tcp.ConnectAsync("127.0.0.1", port);
-                    if (!attempt.Wait(TimeSpan.FromSeconds(2)))
-                        throw new TimeoutException("connexion locale expirée");
-                    connected = true;
-                }
-                catch (Exception ignored) when (!ignored.IsFatal())
-                {
-                    Thread.Sleep(250);
-                }
-            }
-
-            if (!connected || tcp == null)
-            {
-                tcp?.Dispose();
+                AppLogger.Warn("ClamdRelay", "Socket refusée : elle n'aboutit pas à la boucle locale");
+                pipe.Dispose();
                 return;
             }
-
-            using (tcp)
+            try { File.WriteAllText(controlFile + ".ready", "1"); }
+            catch (Exception ignored) when (!ignored.IsFatal()) { /* le signal reste le tube */ }
             using (pipe)
-            using (var remote = tcp.GetStream())
+            using (var remote = new SocketByteStream(socket))
             {
                 var command = new byte[8192];
                 var response = new byte[8192];
@@ -365,12 +355,67 @@ internal static class ClamdRelay
         }
         catch (Exception ignored) when (!ignored.IsFatal())
         {
-            try { tcp?.Dispose(); } catch (Exception inner) when (!inner.IsFatal()) { /* ignore */ }
             try { pipe.Dispose(); } catch (Exception inner) when (!inner.IsFatal()) { /* ignore */ }
         }
     }
 
-    private static bool HostHolding(string controlFile)
+    /// <summary>send/recv, sans le drapeau Connected que NetworkStream exige.</summary>
+    private sealed class SocketByteStream : Stream
+    {
+        private readonly Socket _socket;
+
+        internal SocketByteStream(Socket socket) => _socket = socket;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (offset == 0)
+                return Math.Max(recv(_socket.Handle, buffer, count, SocketFlags.None), 0);
+            var temp = new byte[count];
+            var n = recv(_socket.Handle, temp, count, SocketFlags.None);
+            if (n <= 0)
+                return 0;
+            Buffer.BlockCopy(temp, 0, buffer, offset, n);
+            return n;
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            var local = new byte[count];
+            Buffer.BlockCopy(buffer, offset, local, 0, count);
+            var sent = 0;
+            while (sent < count)
+            {
+                var n = send(_socket.Handle, local, count - sent, SocketFlags.None);
+                if (n <= 0)
+                    throw new IOException("envoi socket interrompu");
+                sent += n;
+                if (sent < count)
+                    Buffer.BlockCopy(local, sent, local, 0, count - sent);
+            }
+        }
+
+        [DllImport("ws2_32.dll", SetLastError = true)]
+        private static extern int send(IntPtr socket, byte[] buffer, int length, SocketFlags flags);
+
+        [DllImport("ws2_32.dll", SetLastError = true)]
+        private static extern int recv(IntPtr socket, byte[] buffer, int length, SocketFlags flags);
+    }
+
+    internal static bool HostHolding(string controlFile)
     {
         // Le conteneur ne voit pas le processus parent. Le verrou exclusif
         // du fichier .lock est le signal de vie : violation de partage = hôte vivant.
@@ -398,13 +443,121 @@ internal static class ClamdRelay
     }
 }
 
-/// <summary>Transmet au relais des handles de tube déjà connectés.</summary>
+/// <summary>
+/// Ouvre la socket vers clamd depuis le conteneur. Le relais ne reçoit que le handle
+/// déjà connecté, et n'a donc aucune capacité réseau.
+/// </summary>
+internal static class ClamdDialer
+{
+    internal static void Run(int port, string dialFile, string controlFile)
+    {
+        long command = 0;
+        while (ClamdRelay.HostHolding(controlFile))
+        {
+            if (TryReadHandle(dialFile, out command))
+                break;
+            Thread.Sleep(50);
+        }
+        if (command <= 0)
+            return;
+
+        using var pipe = new NamedPipeClientStream(
+            PipeDirection.InOut,
+            false,
+            true,
+            new Microsoft.Win32.SafeHandles.SafePipeHandle(new IntPtr(command), ownsHandle: true));
+        var buffer = new byte[256];
+        var replyBuffer = new byte[4096];
+        while (ClamdRelay.HostHolding(controlFile))
+        {
+            int read;
+            try { read = pipe.Read(buffer, 0, buffer.Length); }
+            catch (IOException) { return; }
+            if (read <= 0)
+                return;
+
+            TcpClient? tcp = null;
+            try
+            {
+                var request = Encoding.ASCII.GetString(buffer, 0, read).Trim();
+                var parts = request.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var relayPid = 0;
+                var asked = parts.Length == 3
+                    && parts[0] == "c"
+                    && int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out relayPid);
+                tcp = asked ? Connect(port, controlFile) : null;
+                var payload = "0";
+                if (tcp != null && relayPid > 0)
+                {
+                    var info = ClamdSocketHandoff.Describe(tcp.Client.Handle, relayPid);
+                    if (info != null)
+                        payload = Convert.ToBase64String(info);
+                }
+                var reply = Encoding.ASCII.GetBytes(payload + "\n");
+                pipe.Write(reply, 0, reply.Length);
+                pipe.Flush();
+                // La socket source reste ouverte jusqu'à ce que le relais ait appelé WSASocket.
+                try { _ = pipe.Read(replyBuffer, 0, replyBuffer.Length); }
+                catch (IOException) { return; }
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                AppLogger.Warn("ClamdDialer", "Connexion locale refusée", ex);
+                return;
+            }
+            finally
+            {
+                try { tcp?.Dispose(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* déjà fermée */ }
+            }
+        }
+    }
+
+    private static TcpClient? Connect(int port, string controlFile)
+    {
+        for (var i = 0; i < 80 && ClamdRelay.HostHolding(controlFile); i++)
+        {
+            var tcp = new TcpClient();
+            try
+            {
+                var attempt = tcp.ConnectAsync(IPAddress.Loopback, port);
+                if (!attempt.Wait(TimeSpan.FromSeconds(2)))
+                    throw new TimeoutException("connexion locale expirée");
+                return tcp;
+            }
+            catch (Exception ignored) when (!ignored.IsFatal())
+            {
+                try { tcp.Dispose(); } catch (Exception inner) when (!inner.IsFatal()) { /* ignore */ }
+                Thread.Sleep(250);
+            }
+        }
+        return null;
+    }
+
+    private static bool TryReadHandle(string dialFile, out long handle)
+    {
+        handle = 0;
+        try
+        {
+            var text = File.ReadAllText(dialFile).Trim();
+            return long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out handle) && handle > 0;
+        }
+        catch (Exception ignored) when (!ignored.IsFatal())
+        {
+            return false;
+        }
+    }
+}
+
+/// <summary>Transmet au relais des handles de tube déjà connectés, et une socket ouverte par le compagnon.</summary>
 internal sealed class ClamdRelayChannel : IDisposable
 {
     private readonly string _controlFile;
     private readonly string _allowedSid;
     private readonly object _gate = new();
     private FileStream? _lock;
+    private Process? _dialer;
+    private Stream? _command;
+    private NamedPipeClientStream? _commandClient;
 
     internal string ControlFile => _controlFile;
 
@@ -442,6 +595,102 @@ internal sealed class ClamdRelayChannel : IDisposable
         }
     }
 
+    /// <summary>
+    /// Lance le compagnon qui seul ouvre TCP, et lui passe le tube de commande déjà connecté.
+    /// </summary>
+    internal bool TryStartDialer(string exe, string workingDirectory, int port)
+    {
+        var dialFile = _controlFile + ".dial";
+        Process? dialer = null;
+        NamedPipeClientStream? client = null;
+        NamedPipeServerStream? server = null;
+        try
+        {
+            File.WriteAllText(dialFile, string.Empty);
+            if (!ClamdIsolation.TryGrantFile(dialFile))
+                return false;
+            var directory = Path.GetDirectoryName(dialFile) ?? workingDirectory;
+            dialer = ClamdIsolation.Start(
+                exe,
+                "--clamd-dial " + port.ToString(CultureInfo.InvariantCulture) + " \"" + dialFile + "\" \"" + _controlFile + "\"",
+                workingDirectory,
+                network: true,
+                writableDirectories: new[] { directory });
+            if (dialer == null)
+                return false;
+
+            var name = "optiSCAN_dial_" + Guid.NewGuid().ToString("N");
+            var serverHandle = ClamdPipeAcl.CreateHandle(name, true, _allowedSid);
+            client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.None, PipeServerAccount.ClientImpersonation);
+            client.Connect(2000);
+            server = new NamedPipeServerStream(PipeDirection.InOut, true, true, serverHandle);
+            var raw = client.SafePipeHandle;
+            var added = false;
+            raw.DangerousAddRef(ref added);
+            try
+            {
+                if (!ClamdIsolation.TryDuplicateInto(dialer, raw.DangerousGetHandle(), out var remote))
+                {
+                    AbandonDialer(dialer);
+                    client.Dispose();
+                    server.Dispose();
+                    return false;
+                }
+
+                File.WriteAllText(dialFile, remote.ToInt64().ToString(CultureInfo.InvariantCulture));
+            }
+            finally
+            {
+                if (added)
+                    raw.DangerousRelease();
+            }
+
+            _dialer = dialer;
+            _command = server;
+            _commandClient = client;
+            return true;
+        }
+        catch (Exception ex) when (!ex.IsFatal())
+        {
+            AppLogger.Warn("ClamdRelayChannel", "Compagnon clamd indisponible", ex);
+            if (dialer != null)
+                AbandonDialer(dialer);
+            try { client?.Dispose(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* ignore */ }
+            try { server?.Dispose(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* ignore */ }
+            TryDelete(dialFile);
+            return false;
+        }
+    }
+
+    internal void StopDialer()
+    {
+        var dialer = _dialer;
+        _dialer = null;
+        AbandonDialer(dialer);
+        try { _command?.Dispose(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* déjà fermé */ }
+        try { _commandClient?.Dispose(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* déjà fermé */ }
+        _command = null;
+        _commandClient = null;
+        TryDelete(_controlFile + ".dial");
+    }
+
+    private static void AbandonDialer(Process? dialer)
+    {
+        if (dialer == null)
+            return;
+        try
+        {
+            if (!dialer.HasExited)
+            {
+                dialer.Kill(entireProcessTree: true);
+                dialer.WaitForExit(3000);
+            }
+        }
+        catch (Exception ignored) when (!ignored.IsFatal()) { /* déjà terminé */ }
+        ClamdIsolation.Release(dialer);
+        dialer.Dispose();
+    }
+
     internal Stream? OpenData(Process relay)
     {
         lock (_gate)
@@ -464,10 +713,33 @@ internal sealed class ClamdRelayChannel : IDisposable
                     return null;
                 }
 
-                File.AppendAllText(_controlFile, remote.ToInt64().ToString() + "\n");
-                // Fermer le handle d'origine coupe le tube même si le doublon vit
-                // dans le relais : on le garde ouvert le temps du pont.
-                return new BridgeStream(server, client);
+                var protocol = RequestProtocol(relay);
+                if (protocol == null)
+                {
+                    server.Dispose();
+                    client.Dispose();
+                    return null;
+                }
+
+                var mark = _controlFile + ".ready";
+                TryDelete(mark);
+                File.AppendAllText(
+                    _controlFile,
+                    remote.ToInt64().ToString(CultureInfo.InvariantCulture) + " " + protocol + "\n");
+                var until = DateTime.UtcNow.AddSeconds(5);
+                while (DateTime.UtcNow < until && !File.Exists(mark))
+                    Thread.Sleep(20);
+                if (!File.Exists(mark))
+                {
+                    Acknowledge();
+                    server.Dispose();
+                    client.Dispose();
+                    return null;
+                }
+                TryDelete(mark);
+                // L'accusé ferme la socket source. Il part quand l'échange est fini,
+                // pas dès l'adoption : la fermeture anticipée coupait le PING.
+                return new BridgeStream(server, client, Acknowledge);
             }
             finally
             {
@@ -479,10 +751,59 @@ internal sealed class ClamdRelayChannel : IDisposable
 
     public void Dispose()
     {
+        StopDialer();
         try { _lock?.Dispose(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* déjà fermé */ }
         _lock = null;
         TryDelete(_controlFile);
         TryDelete(_controlFile + ".lock");
+    }
+
+    /// <summary>
+    /// Demande au compagnon une socket déjà décrite pour le relais. Le compagnon
+    /// garde la sienne ouverte jusqu'à <see cref="Acknowledge"/>.
+    /// </summary>
+    private string? RequestProtocol(Process relay)
+    {
+        var command = _command;
+        if (command == null || _dialer == null)
+            return null;
+        try
+        {
+            var request = Encoding.ASCII.GetBytes(
+                "c 0 " + relay.Id.ToString(CultureInfo.InvariantCulture) + "\n");
+            command.Write(request, 0, request.Length);
+            command.Flush();
+            var buffer = new byte[4096];
+            var read = command.Read(buffer, 0, buffer.Length);
+            if (read <= 0)
+                return null;
+            var text = Encoding.ASCII.GetString(buffer, 0, read).Trim();
+            if (!ClamdSocketHandoff.TryDecode(text, out _))
+            {
+                Acknowledge();
+                return null;
+            }
+            return text;
+        }
+        catch (Exception ex) when (!ex.IsFatal())
+        {
+            AppLogger.Warn("ClamdRelay", "Connexion au compagnon clamd refusée", ex);
+            return null;
+        }
+    }
+
+    private void Acknowledge()
+    {
+        var command = _command;
+        if (command == null)
+            return;
+        try
+        {
+            var ack = Encoding.ASCII.GetBytes(".\n");
+            command.Write(ack, 0, ack.Length);
+            command.Flush();
+        }
+        catch (Exception ignored) when (!ignored.IsFatal()) { /* compagnon déjà parti */ }
     }
 
     private static void TryDelete(string path)
@@ -498,11 +819,13 @@ internal sealed class ClamdRelayChannel : IDisposable
     {
         private readonly Stream _server;
         private readonly NamedPipeClientStream _client;
+        private readonly Action _releaseSource;
 
-        internal BridgeStream(Stream server, NamedPipeClientStream client)
+        internal BridgeStream(Stream server, NamedPipeClientStream client, Action releaseSource)
         {
             _server = server;
             _client = client;
+            _releaseSource = releaseSource;
         }
 
         public override bool CanRead => _server.CanRead;
@@ -534,11 +857,138 @@ internal sealed class ClamdRelayChannel : IDisposable
         {
             if (disposing)
             {
+                try { _releaseSource(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* compagnon déjà parti */ }
                 try { _server.Dispose(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* déjà fermé */ }
                 try { _client.Dispose(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* déjà fermé */ }
             }
             base.Dispose(disposing);
         }
+    }
+}
+
+/// <summary>
+/// Passe une socket connectée à un autre processus. DuplicateHandle ne suffit pas :
+/// Winsock exige WSADuplicateSocket puis WSASocket dans le processus cible.
+/// </summary>
+internal static class ClamdSocketHandoff
+{
+    internal static byte[]? Describe(IntPtr socket, int targetProcessId)
+    {
+        var size = Marshal.SizeOf<WsaProtocolInfo>();
+        var ptr = Marshal.AllocHGlobal(size);
+        try
+        {
+            if (WSADuplicateSocket(socket, targetProcessId, ptr) != 0)
+                return null;
+            var bytes = new byte[size];
+            Marshal.Copy(ptr, bytes, 0, size);
+            return bytes;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(ptr);
+        }
+    }
+
+    internal static bool TryDecode(string text, out byte[] protocol)
+    {
+        protocol = Array.Empty<byte>();
+        if (string.IsNullOrWhiteSpace(text) || text.Length < 8)
+            return false;
+        try
+        {
+            protocol = Convert.FromBase64String(text);
+            return protocol.Length == Marshal.SizeOf<WsaProtocolInfo>();
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    internal static int LastError { get; private set; }
+
+    internal static Socket? Adopt(byte[] protocol)
+    {
+        if (protocol.Length != Marshal.SizeOf<WsaProtocolInfo>())
+            return null;
+        var ptr = Marshal.AllocHGlobal(protocol.Length);
+        try
+        {
+            EnsureWinsock();
+            Marshal.Copy(protocol, 0, ptr, protocol.Length);
+            var handle = WSASocket(FromProtocolInfo, FromProtocolInfo, FromProtocolInfo, ptr, 0, WsaFlagOverlapped);
+            if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+            {
+                LastError = WSAGetLastError();
+                handle = WSASocket(FromProtocolInfo, FromProtocolInfo, FromProtocolInfo, ptr, 0, 0);
+                if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+                {
+                    LastError = (LastError * 100000) + WSAGetLastError();
+                    return null;
+                }
+            }
+            return new Socket(new SafeSocketHandle(handle, ownsHandle: true));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(ptr);
+        }
+    }
+
+    private static void EnsureWinsock()
+    {
+        var data = Marshal.AllocHGlobal(512);
+        try { _ = WSAStartup(0x0202, data); }
+        finally { Marshal.FreeHGlobal(data); }
+    }
+
+    private const int FromProtocolInfo = -1;
+    private const uint WsaFlagOverlapped = 0x01;
+
+    [DllImport("ws2_32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "WSADuplicateSocketW")]
+    private static extern int WSADuplicateSocket(IntPtr socket, int targetProcessId, IntPtr protocolInfo);
+
+    [DllImport("ws2_32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "WSASocketW")]
+    private static extern IntPtr WSASocket(int addressFamily, int socketType, int protocol, IntPtr protocolInfo, uint group, uint flags);
+
+    [DllImport("ws2_32.dll")]
+    private static extern int WSAGetLastError();
+
+    [DllImport("ws2_32.dll")]
+    private static extern int WSAStartup(ushort version, IntPtr data);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WsaProtocolInfo
+    {
+        public uint ServiceFlags1;
+        public uint ServiceFlags2;
+        public uint ServiceFlags3;
+        public uint ServiceFlags4;
+        public uint ProviderFlags;
+        public Guid ProviderId;
+        public uint CatalogEntryId;
+        public int ChainLen;
+        public uint Chain0;
+        public uint Chain1;
+        public uint Chain2;
+        public uint Chain3;
+        public uint Chain4;
+        public uint Chain5;
+        public uint Chain6;
+        public int Version;
+        public int AddressFamily;
+        public int MaxSockAddr;
+        public int MinSockAddr;
+        public int SocketType;
+        public int Protocol;
+        public int ProtocolMaxOffset;
+        public int NetworkByteOrder;
+        public int SecurityScheme;
+        public uint MessageSize;
+        public uint ProviderReserved;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string ProtocolName;
     }
 }
 

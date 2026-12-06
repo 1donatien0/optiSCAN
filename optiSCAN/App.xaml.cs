@@ -72,13 +72,24 @@ namespace optiSCAN
             if (earlyMode == HeadlessScanArguments.Mode.ClamdRelay)
             {
                 ShutdownMode = ShutdownMode.OnExplicitShutdown;
-                if (HeadlessScanArguments.TryParseClamdRelay(e.Args, out var relayPort, out var relayParent, out var relayFile))
+                if (HeadlessScanArguments.TryParseClamdRelay(e.Args, out var relayFile))
                 {
-                    try { ClamdRelay.Run(relayPort, relayParent, relayFile); }
+                    try { ClamdRelay.Run(relayFile); }
                     catch (Exception ignored) when (!ignored.IsFatal()) { /* processus arrêté */ }
                 }
                 // Relais lancé dans l'AppContainer de clamd : Shutdown() passerait par OnExit et
                 // créerait ServiceContainer.Default dans le conteneur. Sortie immédiate voulue.
+                Environment.Exit(0);
+            }
+
+            if (earlyMode == HeadlessScanArguments.Mode.ClamdDial)
+            {
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                if (HeadlessScanArguments.TryParseClamdDial(e.Args, out var dialPort, out var dialFile, out var dialControl))
+                {
+                    try { ClamdDialer.Run(dialPort, dialFile, dialControl); }
+                    catch (Exception ignored) when (!ignored.IsFatal()) { /* processus arrêté */ }
+                }
                 Environment.Exit(0);
             }
 

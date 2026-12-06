@@ -10,6 +10,7 @@ namespace optiSCAN.Host;
 /// <list type="bullet">
 /// <item><c>--service-host</c> : lancé par le service <c>optiSCANProtection</c> sous SYSTEM ;</item>
 /// <item><c>--clamd-relay</c> : relais de clamd, lancé dans son AppContainer par l'hôte.</item>
+/// <item><c>--clamd-dial</c> : ouvre la socket locale et la remet à l'hôte.</item>
 /// </list>
 /// Avant 3.1, ces modes vivaient dans l'exécutable WPF (vingt modes, une seule image chargée sous
 /// SYSTEM). Tout autre argument est refusé.
@@ -37,9 +38,19 @@ internal static class Program
         if (mode == HeadlessScanArguments.Mode.ClamdRelay)
         {
             // Relais lancé dans l'AppContainer de clamd : aucun autre service n'est créé.
-            if (HeadlessScanArguments.TryParseClamdRelay(args, out var relayPort, out var relayParent, out var relayFile))
+            if (HeadlessScanArguments.TryParseClamdRelay(args, out var relayFile))
             {
-                try { ClamdRelay.Run(relayPort, relayParent, relayFile); }
+                try { ClamdRelay.Run(relayFile); }
+                catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or ObjectDisposedException or InvalidOperationException) { /* arrêté */ }
+            }
+            return 0;
+        }
+
+        if (mode == HeadlessScanArguments.Mode.ClamdDial)
+        {
+            if (HeadlessScanArguments.TryParseClamdDial(args, out var dialPort, out var dialFile, out var dialControl))
+            {
+                try { ClamdDialer.Run(dialPort, dialFile, dialControl); }
                 catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or ObjectDisposedException or InvalidOperationException) { /* arrêté */ }
             }
             return 0;
@@ -47,7 +58,7 @@ internal static class Program
 
         if (mode != HeadlessScanArguments.Mode.ServiceHost)
         {
-            AppLogger.Warn("Host", "Argument refusé : optiSCAN.Host n'accepte que --service-host et --clamd-relay");
+            AppLogger.Warn("Host", "Argument refusé : optiSCAN.Host n'accepte que --service-host, --clamd-relay et --clamd-dial");
             return 2;
         }
 

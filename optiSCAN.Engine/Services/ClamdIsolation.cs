@@ -10,10 +10,10 @@ using optiSCAN.Platform;
 namespace optiSCAN.Services;
 
 /// <summary>
-/// Lance clamd dans un AppContainer. Le conteneur limite l'accès aux fichiers;
-/// le TCP clamd reste un socket non authentifié, lié à la boucle locale par
-/// clamd.conf. Son accessibilité locale dépend des filtres AppContainer/loopback
-/// de Windows; les clients optiSCAN passent par le tube nommé avec ACL.
+/// Lance clamd dans un AppContainer. Le conteneur limite l'accès aux fichiers.
+/// clamd écoute sur <c>127.0.0.1</c> et garde les capacités réseau : ce binaire
+/// Windows n'a pas d'autre écoute. Le relais n'en a aucune ; il reçoit une socket
+/// déjà connectée à cette boucle locale.
 /// </summary>
 internal static partial class ClamdIsolation
 {
