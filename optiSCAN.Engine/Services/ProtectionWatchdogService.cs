@@ -2,7 +2,6 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.Versioning;
-using System.Threading;
 
 namespace optiSCAN.Services
 {
@@ -114,16 +113,10 @@ namespace optiSCAN.Services
                 return;
             }
 
-            const string mutexName = AppInstanceGate.MutexName;
-            try
-            {
-                using var existing = Mutex.OpenExisting(mutexName);
+            // Un mutex élevé n'est pas ouvrable par le watchdog à droits limités :
+            // AppInstanceGate traite l'accès refusé comme « instance déjà active ».
+            if (AppInstanceGate.IsInstanceRunning())
                 return;
-            }
-            catch (WaitHandleCannotBeOpenedException)
-            {
-                /* aucune instance — relancer */
-            }
 
             try
             {

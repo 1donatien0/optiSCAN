@@ -136,8 +136,25 @@ namespace optiSCAN
             {
                 ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 base.OnStartup(e);
-                ProtectionWatchdogService.RunWatchdogCheck();
-                Shutdown();
+                // Le watchdog est un processus à durée de vie unique : même une erreur
+                // inattendue doit le terminer, sinon la tâche planifiée reste « en cours »
+                // et n'est plus relancée. Un échec inattendu donne un code non nul pour
+                // que Task Scheduler le signale ; l'accès refusé sur un mutex élevé est
+                // le cas normal, géré par AppInstanceGate (sortie 0).
+                var exitCode = 0;
+                try
+                {
+                    ProtectionWatchdogService.RunWatchdogCheck();
+                }
+                catch (Exception ex) when (!ex.IsFatal())
+                {
+                    LogFatal("Watchdog", ex);
+                    exitCode = 1;
+                }
+                finally
+                {
+                    Shutdown(exitCode);
+                }
                 return;
             }
 
@@ -291,21 +308,7 @@ namespace optiSCAN
         }
 
         /// <summary>Vrai si une interface optiSCAN tient déjà le mutex d'instance de la session.</summary>
-        private static bool IsInterfaceInstanceRunning()
-        {
-            try
-            {
-                if (!Mutex.TryOpenExisting(MutexName, out var existing))
-                    return false;
-                existing.Dispose();
-                return true;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                // Mutex créé par une instance élevée : il existe bien.
-                return true;
-            }
-        }
+        private static bool IsInterfaceInstanceRunning() => AppInstanceGate.IsInstanceRunning();
 
         // ── Gestion globale des exceptions non gérées ────────────────────────────
 
