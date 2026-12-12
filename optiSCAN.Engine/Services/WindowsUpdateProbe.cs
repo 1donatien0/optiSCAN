@@ -87,10 +87,7 @@ namespace optiSCAN.Services
                 {
                     try
                     {
-                        if (obj["InstalledOn"] is not string raw || string.IsNullOrWhiteSpace(raw))
-                            continue;
-
-                        if (!DateTime.TryParse(raw, out var local))
+                        if (!WindowsUpdateTimeParser.TryParseHotfixInstalledOn(obj["InstalledOn"] as string, out var local))
                             continue;
 
                         var utc = local.Kind == DateTimeKind.Utc
