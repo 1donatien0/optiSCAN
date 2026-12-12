@@ -72,6 +72,26 @@ public sealed class AutoStartRegistrationTests
     }
 
     [Fact]
+    public void IsBrokenRegistration_ignores_arguments_after_an_existing_exe()
+    {
+        var path = CreateTempExecutable();
+        try
+        {
+            Assert.False(AutoStartRegistration.IsBrokenRegistration(
+                AutoStartRegistration.BuildCommandLine(path) + " --minimized"));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void IsBrokenRegistration_returns_true_for_a_dll_with_arguments() =>
+        Assert.True(AutoStartRegistration.IsBrokenRegistration(
+            AutoStartRegistration.BuildCommandLine(CurrentDll) + " --minimized"));
+
+    [Fact]
     public void ShouldRepairRegistration_repairs_a_dll_entry() =>
         Assert.True(AutoStartRegistration.ShouldRepairRegistration(
             AutoStartRegistration.BuildCommandLine(CurrentDll), CurrentExe));
@@ -96,6 +116,26 @@ public sealed class AutoStartRegistrationTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public void ShouldRepairRegistration_leaves_a_valid_entry_with_arguments_untouched()
+    {
+        var path = CreateTempExecutable();
+        try
+        {
+            Assert.False(AutoStartRegistration.ShouldRepairRegistration(
+                AutoStartRegistration.BuildCommandLine(path) + " --minimized", CurrentExe));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ShouldRepairRegistration_repairs_a_dll_entry_with_arguments() =>
+        Assert.True(AutoStartRegistration.ShouldRepairRegistration(
+            AutoStartRegistration.BuildCommandLine(CurrentDll) + " --minimized", CurrentExe));
 
     [Fact]
     public void ShouldRepairRegistration_leaves_the_current_entry_alone() =>

@@ -92,9 +92,12 @@ internal static class AutoStartRegistration
     {
         if (string.IsNullOrWhiteSpace(registeredValue)) return null;
         var trimmed = registeredValue.Trim();
-        if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
-            trimmed = trimmed.Substring(1, trimmed.Length - 2);
-        return trimmed.Length > 0 ? trimmed : null;
+        if (trimmed[0] != '"') return trimmed;
+        // Une entrée peut être suivie d'arguments ("chemin" --option) : ne garder
+        // que le contenu entre guillemets pour ne pas considérer l'entrée comme cassée.
+        var closingQuote = trimmed.IndexOf('"', 1);
+        if (closingQuote > 1) return trimmed.Substring(1, closingQuote - 1);
+        return trimmed;
     }
 
     /// <summary>Active ou désactive l'entrée Run.</summary>
