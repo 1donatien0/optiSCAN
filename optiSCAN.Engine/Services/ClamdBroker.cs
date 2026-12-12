@@ -383,9 +383,9 @@ internal static class ClamdRelay
         public override int Read(byte[] buffer, int offset, int count)
         {
             if (offset == 0)
-                return Math.Max(recv(_socket.Handle, buffer, count, SocketFlags.None), 0);
+                return Math.Max(ClamdIsolation.Winsock.recv(_socket.Handle, buffer, count, SocketFlags.None), 0);
             var temp = new byte[count];
-            var n = recv(_socket.Handle, temp, count, SocketFlags.None);
+            var n = ClamdIsolation.Winsock.recv(_socket.Handle, temp, count, SocketFlags.None);
             if (n <= 0)
                 return 0;
             Buffer.BlockCopy(temp, 0, buffer, offset, n);
@@ -399,7 +399,7 @@ internal static class ClamdRelay
             var sent = 0;
             while (sent < count)
             {
-                var n = send(_socket.Handle, local, count - sent, SocketFlags.None);
+                var n = ClamdIsolation.Winsock.send(_socket.Handle, local, count - sent, SocketFlags.None);
                 if (n <= 0)
                     throw new IOException("envoi socket interrompu");
                 sent += n;
@@ -407,12 +407,6 @@ internal static class ClamdRelay
                     Buffer.BlockCopy(local, sent, local, 0, count - sent);
             }
         }
-
-        [DllImport("ws2_32.dll", SetLastError = true)]
-        private static extern int send(IntPtr socket, byte[] buffer, int length, SocketFlags flags);
-
-        [DllImport("ws2_32.dll", SetLastError = true)]
-        private static extern int recv(IntPtr socket, byte[] buffer, int length, SocketFlags flags);
     }
 
     internal static bool HostHolding(string controlFile)
@@ -878,7 +872,7 @@ internal static class ClamdSocketHandoff
         var ptr = Marshal.AllocHGlobal(size);
         try
         {
-            if (WSADuplicateSocket(socket, targetProcessId, ptr) != 0)
+            if (ClamdIsolation.Winsock.WSADuplicateSocket(socket, targetProcessId, ptr) != 0)
                 return null;
             var bytes = new byte[size];
             Marshal.Copy(ptr, bytes, 0, size);
@@ -917,14 +911,14 @@ internal static class ClamdSocketHandoff
         {
             EnsureWinsock();
             Marshal.Copy(protocol, 0, ptr, protocol.Length);
-            var handle = WSASocket(FromProtocolInfo, FromProtocolInfo, FromProtocolInfo, ptr, 0, WsaFlagOverlapped);
+            var handle = ClamdIsolation.Winsock.WSASocket(FromProtocolInfo, FromProtocolInfo, FromProtocolInfo, ptr, 0, WsaFlagOverlapped);
             if (handle == IntPtr.Zero || handle == new IntPtr(-1))
             {
-                LastError = WSAGetLastError();
-                handle = WSASocket(FromProtocolInfo, FromProtocolInfo, FromProtocolInfo, ptr, 0, 0);
+                LastError = ClamdIsolation.Winsock.WSAGetLastError();
+                handle = ClamdIsolation.Winsock.WSASocket(FromProtocolInfo, FromProtocolInfo, FromProtocolInfo, ptr, 0, 0);
                 if (handle == IntPtr.Zero || handle == new IntPtr(-1))
                 {
-                    LastError = (LastError * 100000) + WSAGetLastError();
+                    LastError = (LastError * 100000) + ClamdIsolation.Winsock.WSAGetLastError();
                     return null;
                 }
             }
@@ -939,24 +933,12 @@ internal static class ClamdSocketHandoff
     private static void EnsureWinsock()
     {
         var data = Marshal.AllocHGlobal(512);
-        try { _ = WSAStartup(0x0202, data); }
+        try { _ = ClamdIsolation.Winsock.WSAStartup(0x0202, data); }
         finally { Marshal.FreeHGlobal(data); }
     }
 
     private const int FromProtocolInfo = -1;
     private const uint WsaFlagOverlapped = 0x01;
-
-    [DllImport("ws2_32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "WSADuplicateSocketW")]
-    private static extern int WSADuplicateSocket(IntPtr socket, int targetProcessId, IntPtr protocolInfo);
-
-    [DllImport("ws2_32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "WSASocketW")]
-    private static extern IntPtr WSASocket(int addressFamily, int socketType, int protocol, IntPtr protocolInfo, uint group, uint flags);
-
-    [DllImport("ws2_32.dll")]
-    private static extern int WSAGetLastError();
-
-    [DllImport("ws2_32.dll")]
-    private static extern int WSAStartup(ushort version, IntPtr data);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WsaProtocolInfo

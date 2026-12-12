@@ -2,6 +2,7 @@
 using System.ComponentModel;
 using System.IO;
 using System.Diagnostics;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -835,4 +836,26 @@ internal static partial class ClamdIsolation
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool IsWellKnownSid(IntPtr sid, int wellKnown);
+
+    /// <summary>Appels ws2_32.dll pour la remise de socket vers le conteneur clamd.</summary>
+    internal static class Winsock
+    {
+        [DllImport("ws2_32.dll", SetLastError = true)]
+        internal static extern int send(IntPtr socket, byte[] buffer, int length, SocketFlags flags);
+
+        [DllImport("ws2_32.dll", SetLastError = true)]
+        internal static extern int recv(IntPtr socket, byte[] buffer, int length, SocketFlags flags);
+
+        [DllImport("ws2_32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "WSADuplicateSocketW")]
+        internal static extern int WSADuplicateSocket(IntPtr socket, int targetProcessId, IntPtr protocolInfo);
+
+        [DllImport("ws2_32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "WSASocketW")]
+        internal static extern IntPtr WSASocket(int addressFamily, int socketType, int protocol, IntPtr protocolInfo, uint group, uint flags);
+
+        [DllImport("ws2_32.dll")]
+        internal static extern int WSAGetLastError();
+
+        [DllImport("ws2_32.dll")]
+        internal static extern int WSAStartup(ushort version, IntPtr data);
+    }
 }
