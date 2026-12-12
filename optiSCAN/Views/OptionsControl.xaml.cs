@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-using Microsoft.Win32;
 using optiSCAN.Localization;
 using optiSCAN.Models;
 using optiSCAN.Services;
@@ -247,17 +246,7 @@ namespace optiSCAN.Views
                 : LocalizationService.GetString("Opt_SchedActiveUnknown");
         }
 
-        private static bool IsAutoStartRegistered()
-        {
-            const string regKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
-            const string appName = "optiSCAN";
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(regKey, writable: false);
-                return key?.GetValue(appName) != null;
-            }
-            catch (Exception ignored) when (!ignored.IsFatal()) { return false; }
-        }
+        private static bool IsAutoStartRegistered() => AutoStartRegistration.IsRegisteredAndRepair();
 
         private void CheckOption_Changed(object sender, RoutedEventArgs e)
         {
@@ -548,24 +537,7 @@ namespace optiSCAN.Views
             }
         }
 
-        private static void SetAutoStart(bool enable)
-        {
-            const string regKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
-            const string appName = "optiSCAN";
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(regKey, writable: true);
-                if (key == null) return;
-                if (enable)
-                    key.SetValue(appName, $"\"{System.Reflection.Assembly.GetExecutingAssembly().Location}\"");
-                else
-                    key.DeleteValue(appName, throwOnMissingValue: false);
-            }
-            catch (Exception ex) when (!ex.IsFatal())
-            {
-                AppLogger.Warn("OptionsControl", "SetAutoStart", ex);
-            }
-        }
+        private static void SetAutoStart(bool enable) => AutoStartRegistration.Set(enable);
 
         private void BtnAddTypedExclusion_Click(object sender, RoutedEventArgs e)
         {
