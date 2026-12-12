@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Globalization;
+
 namespace optiSCAN.Tests;
 
+[Collection("Localization")]
 public sealed class WindowsUpdateTimeParserTests
 {
     [Fact]
@@ -15,5 +18,53 @@ public sealed class WindowsUpdateTimeParserTests
         Assert.Equal(3, utc.Month);
         Assert.Equal(15, utc.Day);
         Assert.Equal(DateTimeKind.Utc, utc.Kind);
+    }
+
+    [Theory]
+    [InlineData("fr-FR")]
+    [InlineData("en-US")]
+    public void TryParseHotfixInstalledOn_reads_month_first_whatever_the_culture(string cultureName)
+    {
+        WithCulture(cultureName, () =>
+        {
+            Assert.True(optiSCAN.Services.WindowsUpdateTimeParser.TryParseHotfixInstalledOn("1/12/2026", out var january));
+            Assert.Equal(new DateTime(2026, 1, 12), january);
+            Assert.Equal(DateTimeKind.Local, january.Kind);
+
+            Assert.True(optiSCAN.Services.WindowsUpdateTimeParser.TryParseHotfixInstalledOn("3/11/2026", out var march));
+            Assert.Equal(new DateTime(2026, 3, 11), march);
+
+            Assert.True(optiSCAN.Services.WindowsUpdateTimeParser.TryParseHotfixInstalledOn("12/25/2026", out var december));
+            Assert.Equal(new DateTime(2026, 12, 25), december);
+        });
+    }
+
+    [Theory]
+    [InlineData("fr-FR")]
+    [InlineData("en-US")]
+    public void TryParseHotfixInstalledOn_skips_values_that_are_not_month_first(string cultureName)
+    {
+        WithCulture(cultureName, () =>
+        {
+            Assert.False(optiSCAN.Services.WindowsUpdateTimeParser.TryParseHotfixInstalledOn(null, out _));
+            Assert.False(optiSCAN.Services.WindowsUpdateTimeParser.TryParseHotfixInstalledOn("", out _));
+            Assert.False(optiSCAN.Services.WindowsUpdateTimeParser.TryParseHotfixInstalledOn("   ", out _));
+            Assert.False(optiSCAN.Services.WindowsUpdateTimeParser.TryParseHotfixInstalledOn("23-10-2013", out _));
+            Assert.False(optiSCAN.Services.WindowsUpdateTimeParser.TryParseHotfixInstalledOn("not-a-date", out _));
+        });
+    }
+
+    private static void WithCulture(string cultureName, Action action)
+    {
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(cultureName);
+            action();
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
     }
 }
