@@ -99,6 +99,8 @@ namespace optiSCAN
 
                 // ViewModel partage le même container : pas de re-instanciation.
                 ViewModel = new ScanViewModel(c);
+                UiBus.ScheduledScanRequested -= SurDemandeScanPlanifie;
+                UiBus.ScheduledScanRequested += SurDemandeScanPlanifie;
                 ViewModel.PropertyChanged -= SurChangementProprieteScanViewModel;
                 ViewModel.PropertyChanged += SurChangementProprieteScanViewModel;
                 _wasScanning = ViewModel.IsScanning;
@@ -128,8 +130,10 @@ namespace optiSCAN
                     Dispatcher,
                     _navigationService,
                     () => ViewModel,
+                    UiBus,
                     ShowWindow);
                 _shellScanCoordinator.Hook(this);
+                _shellScanCoordinator.HookScheduledScanRequest(this);
 
                 // Abonnement aux événements
                 this.Loaded += async (s, e) => await SurChargementFenetrePrincipale();
@@ -317,6 +321,9 @@ namespace optiSCAN
             });
         }
 
+        private void SurDemandeScanPlanifie(object? sender, ScheduledScanRequestedEventArgs e) =>
+            e.Started = ViewModel?.RequestScheduledScanNow(e.ScanType) == true;
+
         private void SurDemandeRafraichissementHistorique(object? sender, EventArgs e) =>
             Dispatcher.BeginInvoke(RefreshHistory, GetHistoryRefreshPriority());
 
@@ -371,6 +378,7 @@ namespace optiSCAN
             ui.FocusAntivirusSignaturesRequested -= SurDemandeFocusSignaturesAntivirus;
             ui.QuickScanRequested -= SurDemandeAnalyseRapide;
             ui.ProtectionStateRefreshRequested -= SurDemandeRafraichissementEtatProtection;
+            ui.ScheduledScanRequested -= SurDemandeScanPlanifie;
             _serviceEvents.Detach();
         }
 

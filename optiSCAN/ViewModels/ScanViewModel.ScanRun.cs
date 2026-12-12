@@ -10,7 +10,10 @@ namespace optiSCAN.ViewModels
 {
     public partial class ScanViewModel
     {
-        private async Task StartScanAsync(ScanType type, string? path = null)
+        private async Task StartScanAsync(
+            ScanType type,
+            string? path = null,
+            ScanInvocation invocation = ScanInvocation.Interactive)
         {
             if (IsScanning) return;
 
@@ -31,7 +34,9 @@ namespace optiSCAN.ViewModels
 
             _activeScanSessionId = Guid.NewGuid();
 
-            if (type is ScanType.QuickScan or ScanType.FullScan or ScanType.File or ScanType.Folder)
+            // Un scan planifié ne change pas l'onglet affiché (ni l'écran de progression).
+            if (ScheduledScanPolicy.NavigatesToAntivirus(invocation)
+                && type is ScanType.QuickScan or ScanType.FullScan or ScanType.File or ScanType.Folder)
             {
                 _navigation?.NavigateTo(OptiscanStrings.PanelIds.Antivirus);
                 DisplayScanProgressRequested?.Invoke(this, EventArgs.Empty);
@@ -71,14 +76,21 @@ namespace optiSCAN.ViewModels
 
                 LastResult = result;
                 _logger.SaveScanResult(result);
-                var prefs = _prefs.Current;
-                prefs.FavoriteScanType = type;
-                if (type is ScanType.File or ScanType.Folder && !string.IsNullOrWhiteSpace(path))
-                    prefs.AddRecentTarget(path, type);
-                else if (type is ScanType.QuickScan or ScanType.FullScan)
-                    prefs.AddRecentTarget(string.Empty, type);
-                prefs.IncrementScanCount(type);
-                RefreshRecentTargets();
+
+                // Le suivi (favori, cibles récentes, compteur) est réservé aux scans lancés
+                // par l'utilisateur : un scan planifié ne doit pas changer ses préférences.
+                if (ScheduledScanPolicy.TracksUserPreferences(invocation))
+                {
+                    var prefs = _prefs.Current;
+                    prefs.FavoriteScanType = type;
+                    if (type is ScanType.File or ScanType.Folder && !string.IsNullOrWhiteSpace(path))
+                        prefs.AddRecentTarget(path, type);
+                    else if (type is ScanType.QuickScan or ScanType.FullScan)
+                        prefs.AddRecentTarget(string.Empty, type);
+                    prefs.IncrementScanCount(type);
+                    RefreshRecentTargets();
+                }
+
                 LoadHistory();
                 _uiEvents.RequestScanHistoryViewsRefresh();
 
@@ -113,7 +125,9 @@ namespace optiSCAN.ViewModels
                 FilesScanned = result.FilesScanned;
                 ThreatsFound = result.Threats.Count;
 
-                if (_prefs.Current.ActionNotificationsEnabled)
+                // Notification optionnelle de fin (jamais pour un scan planifié, comme --quiet).
+                if (ScheduledScanPolicy.ShowsCompletionNotification(
+                        invocation, _prefs.Current.ActionNotificationsEnabled))
                 {
                     _notifications.ShowScanCompleted(
                         result.Threats.Count,

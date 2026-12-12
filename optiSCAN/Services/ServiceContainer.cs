@@ -46,6 +46,7 @@ namespace optiSCAN.Services
         public string ClamActiveEngine => ClamAvBackend.ActiveEngine;
         public YaraEngine Yara { get; }
         public ScanOrchestrator Orchestrator { get; }
+
         public FreshclamUpdater FreshclamUpdater { get; }
         public YaraForgeUpdater RulesUpdater { get; }
         public QuarantineManager Quarantine { get; }
@@ -264,6 +265,15 @@ namespace optiSCAN.Services
         }
 
         public void RequestQuickScan() => _uiEventBus.RequestQuickScan();
+
+        public event EventHandler<ScheduledScanRequestedEventArgs>? ScheduledScanRequested
+        {
+            add => _uiEventBus.ScheduledScanRequested += value;
+            remove => _uiEventBus.ScheduledScanRequested -= value;
+        }
+
+        public bool RequestScheduledScan(Models.ScanType scanType) =>
+            _uiEventBus.RequestScheduledScan(scanType);
 
         /// <summary>Préférences de l'hôte lancé par le service Windows, sans se relancer lui-même.</summary>
         public void ApplyHostPreferences()

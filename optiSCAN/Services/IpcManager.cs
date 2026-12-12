@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Interop;
+using optiSCAN.Models;
 using optiSCAN.Native;
 
 namespace optiSCAN.Services
@@ -24,9 +25,15 @@ namespace optiSCAN.Services
             UiNativeMethods.RegisterWindowMessage(
                 $"WM_SHELLSCAN_OPTISCAN_{Process.GetCurrentProcess().SessionId}"));
 
+        private static readonly Lazy<int> WmScheduledScanLazy = new(() =>
+            UiNativeMethods.RegisterWindowMessage(
+                $"WM_SCHEDULEDSCAN_OPTISCAN_{Process.GetCurrentProcess().SessionId}"));
+
         public static int WM_SHOWME => WmShowMeLazy.Value;
 
         public static int WM_SHELL_SCAN => WmShellScanLazy.Value;
+
+        public static int WM_SCHEDULEDSCAN => WmScheduledScanLazy.Value;
 
         /// <summary>
         /// Envoie le message « remonte la fenêtre » aux fenêtres top-level de la session courante.
@@ -43,6 +50,16 @@ namespace optiSCAN.Services
         }
 
         /// <summary>
+        /// Demande à l'instance principale d'exécuter le scan planifié (instance secondaire).
+        /// Le mode demandé (analyse complète ou rapide) voyage dans <c>wParam</c>.
+        /// </summary>
+        public static void NotifyScheduledScanRequest(ScanType scanType)
+        {
+            UiNativeMethods.PostMessage(
+                (IntPtr)HWND_BROADCAST, WM_SCHEDULEDSCAN, (IntPtr)(int)scanType, IntPtr.Zero);
+        }
+
+        /// <summary>
         /// Branche un hook WndProc sur la fenêtre passée pour détecter le
         /// message WM_SHOWME et exécuter <paramref name="onShow"/>.
         /// </summary>
@@ -53,7 +70,14 @@ namespace optiSCAN.Services
         public static void HookShellScanRequest(Window window, Action onShellScan) =>
             HookMessage(window, WM_SHELL_SCAN, onShellScan);
 
-        private static void HookMessage(Window window, int messageId, Action handler)
+        /// <summary>Écoute les demandes de scan planifié (instance secondaire, « Exécuter maintenant »).</summary>
+        public static void HookScheduledScanRequest(Window window, Action<int> onScheduledScan) =>
+            HookMessage(window, WM_SCHEDULEDSCAN, onScheduledScan);
+
+        private static void HookMessage(Window window, int messageId, Action handler) =>
+            HookMessage(window, messageId, _ => handler());
+
+        private static void HookMessage(Window window, int messageId, Action<int> handler)
         {
             window.SourceInitialized += (_, _) =>
             {
@@ -69,7 +93,7 @@ namespace optiSCAN.Services
                     {
                         if (m == messageId)
                         {
-                            try { handler(); } catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Warn("IpcManager", "HookMessage", ex); }
+                            try { handler(w.ToInt32()); } catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Warn("IpcManager", "HookMessage", ex); }
                             handled = true;
                         }
                         return IntPtr.Zero;

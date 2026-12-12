@@ -518,7 +518,11 @@ namespace optiSCAN.Views
                 if (btnScheduledRunNow != null) btnScheduledRunNow.IsEnabled = false;
                 try
                 {
-                    bool ok = await System.Threading.Tasks.Task.Run(() => ScheduledScan.RunNow()).ConfigureAwait(true);
+                    // L'interface est ouverte : la demande passe par le bus UI et s'exécute
+                    // dans l'instance courante. Le résultat reflète si un scan a réellement
+                    // démarré (faux si une analyse est déjà en cours ou si le mode jeu /
+                    // plein écran est actif).
+                    bool ok = Services.RequestScheduledScan(ScanType.FullScan);
                     if (!ok)
                     {
                         System.Windows.MessageBox.Show(LocalizationService.GetString("Opt_SchedRunFailed"), LocalizationService.GetString("App_TitleShort"),
