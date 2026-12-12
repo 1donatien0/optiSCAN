@@ -240,16 +240,20 @@ public sealed class ProtectionPipeServer : IDisposable
 
     private async Task<NamedPipeServerStream> WaitForOneAsync(NamedPipeServerStream pipe, CancellationToken ct)
     {
+        var connected = false;
         try
         {
             await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
+            connected = true;
             return pipe;
         }
-        catch
+        finally
         {
-            Interlocked.Decrement(ref _listening);
-            await DisposePipeAsync(pipe).ConfigureAwait(false);
-            throw;
+            if (!connected)
+            {
+                Interlocked.Decrement(ref _listening);
+                await DisposePipeAsync(pipe).ConfigureAwait(false);
+            }
         }
     }
 
