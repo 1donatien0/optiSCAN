@@ -85,18 +85,32 @@ internal static class AutoStartRegistration
         var path = ExtractRegisteredPath(registeredValue);
         if (path is null) return false;
         if (path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) return true;
-        return !File.Exists(path);
+        return !File.Exists(Environment.ExpandEnvironmentVariables(path));
     }
 
     private static string? ExtractRegisteredPath(string? registeredValue)
     {
         if (string.IsNullOrWhiteSpace(registeredValue)) return null;
         var trimmed = registeredValue.Trim();
-        if (trimmed[0] != '"') return trimmed;
-        // Une entrée peut être suivie d'arguments ("chemin" --option) : ne garder
-        // que le contenu entre guillemets pour ne pas considérer l'entrée comme cassée.
-        var closingQuote = trimmed.IndexOf('"', 1);
-        if (closingQuote > 1) return trimmed.Substring(1, closingQuote - 1);
+        if (trimmed[0] == '"')
+        {
+            // Une entrée peut être suivie d'arguments ("chemin" --option) : ne garder
+            // que le contenu entre guillemets pour ne pas considérer l'entrée comme cassée.
+            var closingQuote = trimmed.IndexOf('"', 1);
+            if (closingQuote > 1) return trimmed.Substring(1, closingQuote - 1);
+            return trimmed;
+        }
+        // Même idée sans guillemets (chemin --option) : ne garder que le chemin
+        // jusqu'à l'extension .exe/.dll terminant l'entrée ou suivie d'un espace.
+        for (var i = 0; i + 4 <= trimmed.Length; i++)
+        {
+            if (string.Compare(trimmed, i, ".exe", 0, 4, StringComparison.OrdinalIgnoreCase) != 0
+                && string.Compare(trimmed, i, ".dll", 0, 4, StringComparison.OrdinalIgnoreCase) != 0)
+                continue;
+            var afterExtension = i + 4;
+            if (afterExtension == trimmed.Length || char.IsWhiteSpace(trimmed[afterExtension]))
+                return trimmed.Substring(0, afterExtension);
+        }
         return trimmed;
     }
 

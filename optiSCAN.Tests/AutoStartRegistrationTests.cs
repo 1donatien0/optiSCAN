@@ -92,6 +92,41 @@ public sealed class AutoStartRegistrationTests
             AutoStartRegistration.BuildCommandLine(CurrentDll) + " --minimized"));
 
     [Fact]
+    public void IsBrokenRegistration_ignores_arguments_after_an_unquoted_existing_exe()
+    {
+        var path = CreateTempExecutable();
+        try
+        {
+            Assert.False(AutoStartRegistration.IsBrokenRegistration(path + " --minimized"));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void IsBrokenRegistration_returns_true_for_an_unquoted_dll_with_arguments() =>
+        Assert.True(AutoStartRegistration.IsBrokenRegistration(CurrentDll + " --minimized"));
+
+    [Fact]
+    public void IsBrokenRegistration_returns_false_for_an_existing_exe_via_environment_variable()
+    {
+        var path = CreateTempExecutable();
+        try
+        {
+            Environment.SetEnvironmentVariable("OPTISCAN_TEST_EXE_DIR", Path.GetDirectoryName(path));
+            Assert.False(AutoStartRegistration.IsBrokenRegistration(
+                "\"%OPTISCAN_TEST_EXE_DIR%\\" + Path.GetFileName(path) + "\""));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("OPTISCAN_TEST_EXE_DIR", null);
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void ShouldRepairRegistration_repairs_a_dll_entry() =>
         Assert.True(AutoStartRegistration.ShouldRepairRegistration(
             AutoStartRegistration.BuildCommandLine(CurrentDll), CurrentExe));
@@ -136,6 +171,21 @@ public sealed class AutoStartRegistrationTests
     public void ShouldRepairRegistration_repairs_a_dll_entry_with_arguments() =>
         Assert.True(AutoStartRegistration.ShouldRepairRegistration(
             AutoStartRegistration.BuildCommandLine(CurrentDll) + " --minimized", CurrentExe));
+
+    [Fact]
+    public void ShouldRepairRegistration_leaves_an_unquoted_valid_entry_with_arguments_untouched()
+    {
+        var path = CreateTempExecutable();
+        try
+        {
+            Assert.False(AutoStartRegistration.ShouldRepairRegistration(
+                path + " --minimized", CurrentExe));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 
     [Fact]
     public void ShouldRepairRegistration_leaves_the_current_entry_alone() =>
