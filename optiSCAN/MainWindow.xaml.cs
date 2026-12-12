@@ -99,6 +99,7 @@ namespace optiSCAN
 
                 // ViewModel partage le même container : pas de re-instanciation.
                 ViewModel = new ScanViewModel(c);
+                c.ScanViewModel = ViewModel;
                 ViewModel.PropertyChanged -= SurChangementProprieteScanViewModel;
                 ViewModel.PropertyChanged += SurChangementProprieteScanViewModel;
                 _wasScanning = ViewModel.IsScanning;
@@ -130,6 +131,7 @@ namespace optiSCAN
                     () => ViewModel,
                     ShowWindow);
                 _shellScanCoordinator.Hook(this);
+                _shellScanCoordinator.HookScheduledScanRequest(this);
 
                 // Abonnement aux événements
                 this.Loaded += async (s, e) => await SurChargementFenetrePrincipale();

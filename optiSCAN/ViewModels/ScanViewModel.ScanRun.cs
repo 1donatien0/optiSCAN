@@ -10,7 +10,7 @@ namespace optiSCAN.ViewModels
 {
     public partial class ScanViewModel
     {
-        private async Task StartScanAsync(ScanType type, string? path = null)
+        private async Task StartScanAsync(ScanType type, string? path = null, bool quiet = false)
         {
             if (IsScanning) return;
 
@@ -113,7 +113,8 @@ namespace optiSCAN.ViewModels
                 FilesScanned = result.FilesScanned;
                 ThreatsFound = result.Threats.Count;
 
-                if (_prefs.Current.ActionNotificationsEnabled)
+                // Notification optionnelle de fin (sauf si --quiet, comme un scan headless planifié)
+                if (!quiet && _prefs.Current.ActionNotificationsEnabled)
                 {
                     _notifications.ShowScanCompleted(
                         result.Threats.Count,

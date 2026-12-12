@@ -30,6 +30,13 @@ public sealed class ShellScanCoordinator
     public void Hook(Window window) =>
         IpcManager.HookShellScanRequest(window, OnShellScanRequested);
 
+    /// <summary>
+    /// Écoute les demandes de scan planifié (instance secondaire ou « Exécuter maintenant »).
+    /// Le scan s'exécute dans le fond de l'interface : pas de fenêtre.
+    /// </summary>
+    public void HookScheduledScanRequest(Window window) =>
+        IpcManager.HookScheduledScanRequest(window, OnScheduledScanRequested);
+
     private bool _draining;
 
     private void OnShellScanRequested()
@@ -39,6 +46,20 @@ public sealed class ShellScanCoordinator
             await DrainQueueAsync();
             _showWindow();
         }, DispatcherPriority.Normal);
+    }
+
+    private void OnScheduledScanRequested()
+    {
+        var vm = _viewModel();
+        if (vm == null)
+        {
+            AppLogger.Warn("ShellScanCoordinator", "Demande de scan planifié sans vue modèle");
+            return;
+        }
+        AppLogger.Info("ShellScanCoordinator", "Demande de scan planifié reçue — le scan s'exécute dans le fond de l'interface");
+        // Les vérifications (analyse déjà en cours, mode jeu / plein écran) sont faites
+        // par la vue modèle : la demande planifiée ne démarre rien dans ce cas.
+        vm.RequestScheduledScanNow();
     }
 
     /// <summary>

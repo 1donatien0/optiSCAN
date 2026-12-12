@@ -24,9 +24,15 @@ namespace optiSCAN.Services
             UiNativeMethods.RegisterWindowMessage(
                 $"WM_SHELLSCAN_OPTISCAN_{Process.GetCurrentProcess().SessionId}"));
 
+        private static readonly Lazy<int> WmScheduledScanLazy = new(() =>
+            UiNativeMethods.RegisterWindowMessage(
+                $"WM_SCHEDULEDSCAN_OPTISCAN_{Process.GetCurrentProcess().SessionId}"));
+
         public static int WM_SHOWME => WmShowMeLazy.Value;
 
         public static int WM_SHELL_SCAN => WmShellScanLazy.Value;
+
+        public static int WM_SCHEDULEDSCAN => WmScheduledScanLazy.Value;
 
         /// <summary>
         /// Envoie le message « remonte la fenêtre » aux fenêtres top-level de la session courante.
@@ -42,6 +48,12 @@ namespace optiSCAN.Services
             UiNativeMethods.PostMessage((IntPtr)HWND_BROADCAST, WM_SHELL_SCAN, IntPtr.Zero, IntPtr.Zero);
         }
 
+        /// <summary>Demande à l'instance principale d'exécuter le scan planifié (instance secondaire).</summary>
+        public static void NotifyScheduledScanRequest()
+        {
+            UiNativeMethods.PostMessage((IntPtr)HWND_BROADCAST, WM_SCHEDULEDSCAN, IntPtr.Zero, IntPtr.Zero);
+        }
+
         /// <summary>
         /// Branche un hook WndProc sur la fenêtre passée pour détecter le
         /// message WM_SHOWME et exécuter <paramref name="onShow"/>.
@@ -52,6 +64,10 @@ namespace optiSCAN.Services
         /// <summary>Écoute les demandes de scan depuis une seconde instance (Explorateur).</summary>
         public static void HookShellScanRequest(Window window, Action onShellScan) =>
             HookMessage(window, WM_SHELL_SCAN, onShellScan);
+
+        /// <summary>Écoute les demandes de scan planifié (instance secondaire, « Exécuter maintenant »).</summary>
+        public static void HookScheduledScanRequest(Window window, Action onScheduledScan) =>
+            HookMessage(window, WM_SCHEDULEDSCAN, onScheduledScan);
 
         private static void HookMessage(Window window, int messageId, Action handler)
         {

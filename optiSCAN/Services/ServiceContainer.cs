@@ -2,6 +2,7 @@
 using System.Runtime.Versioning;
 using Microsoft.Extensions.DependencyInjection;
 using optiSCAN.Localization;
+using optiSCAN.ViewModels;
 
 namespace optiSCAN.Services
 {
@@ -46,6 +47,10 @@ namespace optiSCAN.Services
         public string ClamActiveEngine => ClamAvBackend.ActiveEngine;
         public YaraEngine Yara { get; }
         public ScanOrchestrator Orchestrator { get; }
+
+        /// <summary>ViewModel du scan courant (assigné par MainWindow après sa création).</summary>
+        public ScanViewModel? ScanViewModel { get; set; }
+
         public FreshclamUpdater FreshclamUpdater { get; }
         public YaraForgeUpdater RulesUpdater { get; }
         public QuarantineManager Quarantine { get; }
