@@ -235,13 +235,17 @@ namespace optiSCAN
                 if (!createdHeadless)
                 {
                     // L'instance unique est déjà tenue : ce processus headless ne peut pas
-                    // exécuter le scan (mutex unique). Transférer la demande à l'interface
-                    // si une est ouverte (le scan s'y lance en tâche de fond, comme --quiet) ;
-                    // sans interface, le message n'a aucun listener.
-                    try { new ScanLogManager().WriteToLog("[Headless] Instance déjà active — demande de scan transférée à l'interface."); }
-                    catch (Exception ignored) when (!ignored.IsFatal()) { /* ignore */ }
-                    try { Services.IpcManager.NotifyScheduledScanRequest(); }
-                    catch (Exception ignored) when (!ignored.IsFatal()) { /* ignore */ }
+                    // exécuter le scan (mutex unique). Envoyer la demande (mode compris) à
+                    // l'interface si une est ouverte ; l'interface journalise ensuite le
+                    // résultat (démarré, ignoré ou reporté). Sans interface, aucun listener.
+                    var requestedType = ScheduledScanPolicy.ResolveHeadlessScanType(headlessMode);
+                    if (requestedType is ScanType scanType)
+                    {
+                        try { new ScanLogManager().WriteToLog($"[Headless] Instance déjà active — demande de scan {scanType} envoyée à l'interface."); }
+                        catch (Exception ignored) when (!ignored.IsFatal()) { /* ignore */ }
+                        try { Services.IpcManager.NotifyScheduledScanRequest(scanType); }
+                        catch (Exception ignored) when (!ignored.IsFatal()) { /* ignore */ }
+                    }
                     _instanceMutex.Close();
                     _instanceMutex = null;
                     Shutdown();

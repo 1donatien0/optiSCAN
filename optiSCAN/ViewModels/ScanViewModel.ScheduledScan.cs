@@ -5,11 +5,11 @@ using optiSCAN.Services;
 namespace optiSCAN.ViewModels
 {
     /// <summary>
-    /// Scan planifié : exécuter le scan complet demandé par une instance secondaire
+    /// Scan planifié : exécuter le mode demandé par une instance secondaire
     /// (tâche planifiée) ou le bouton « Exécuter maintenant ».
     /// Le scan s'exécute dans le fond de l'interface (comme --quiet, sans fenêtre) :
     /// si une analyse est déjà en cours ou si le mode jeu / plein écran est actif,
-    /// la demande est ignorée (aucun second scan).
+    /// la demande est ignorée (aucun second scan) et le journal de scan dit pourquoi.
     /// </summary>
     public partial class ScanViewModel
     {
@@ -17,16 +17,29 @@ namespace optiSCAN.ViewModels
         /// Exécute le scan planifié dans cette instance. Retourne true si un scan a été
         /// lancé, false si la demande a été ignorée (analyse déjà en cours ou mode jeu).
         /// </summary>
-        public bool RequestScheduledScanNow()
+        public bool RequestScheduledScanNow(ScanType type)
         {
-            if (!ScheduledScanPolicy.CanStartScheduledScan(IsScanning, ScheduledScanPostponed))
+            switch (ScheduledScanPolicy.Decide(IsScanning, ScheduledScanPostponed))
             {
-                AppLogger.Warn("ScanViewModel", "Scan planifié ignoré : une analyse est déjà en cours ou mode jeu / plein écran actif");
-                return false;
+                case ScheduledScanDecision.Start:
+                    _logger.WriteToLog($"[Planifié] Analyse {type} démarrée dans l'interface.");
+                    AppLogger.Info("ScanViewModel", $"Scan planifié démarré (mode {type}, arrière-plan)");
+                    _ = StartScanAsync(type, invocation: ScanInvocation.Scheduled);
+                    return true;
+
+                case ScheduledScanDecision.SkipBecauseScanRunning:
+                    _logger.WriteToLog("[Planifié] Scan ignoré — une analyse est déjà en cours.");
+                    AppLogger.Warn("ScanViewModel", "Scan planifié ignoré : une analyse est déjà en cours");
+                    return false;
+
+                case ScheduledScanDecision.PostponeForGameMode:
+                    _logger.WriteToLog("[Planifié] Scan reporté — mode jeu / plein écran actif.");
+                    AppLogger.Warn("ScanViewModel", "Scan planifié reporté : mode jeu / plein écran actif");
+                    return false;
+
+                default:
+                    return false;
             }
-            AppLogger.Info("ScanViewModel", "Scan planifié démarré (mode --quiet)");
-            _ = StartScanAsync(ScanType.FullScan, quiet: true);
-            return true;
         }
 
         private bool ScheduledScanPostponed

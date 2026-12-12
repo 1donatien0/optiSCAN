@@ -18,6 +18,7 @@ public sealed class UiEventBus : IUiEventBus
     private EventHandler? _openQuarantineTabHandlers;
     private EventHandler? _protectionStateRefreshHandlers;
     private EventHandler? _quickScanHandlers;
+    private EventHandler<ScheduledScanRequestedEventArgs>? _scheduledScanHandlers;
 
     public event EventHandler? RequestSignatureUpdate
     {
@@ -100,6 +101,19 @@ public sealed class UiEventBus : IUiEventBus
     public void RequestQuickScan() =>
         _quickScanHandlers?.Invoke(this, EventArgs.Empty);
 
+    public event EventHandler<ScheduledScanRequestedEventArgs>? ScheduledScanRequested
+    {
+        add => _scheduledScanHandlers += value;
+        remove => _scheduledScanHandlers -= value;
+    }
+
+    public bool RequestScheduledScan(ScanType scanType)
+    {
+        var args = new ScheduledScanRequestedEventArgs(scanType);
+        _scheduledScanHandlers?.Invoke(this, args);
+        return args.Started;
+    }
+
     /// <summary>Libère les abonnements au shutdown applicatif.</summary>
     internal void ClearHandlers()
     {
@@ -112,5 +126,6 @@ public sealed class UiEventBus : IUiEventBus
         _openQuarantineTabHandlers = null;
         _protectionStateRefreshHandlers = null;
         _quickScanHandlers = null;
+        _scheduledScanHandlers = null;
     }
 }

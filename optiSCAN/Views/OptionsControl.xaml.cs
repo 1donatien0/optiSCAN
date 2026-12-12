@@ -518,13 +518,11 @@ namespace optiSCAN.Views
                 if (btnScheduledRunNow != null) btnScheduledRunNow.IsEnabled = false;
                 try
                 {
-                    // L'interface est ouverte (ce bouton fait partie de l'interface) : la
-                    // demande s'exécute dans l'instance courante, et le bouton reflète
-                    // si un scan a réellement démarré (faux si une analyse est déjà en cours
-                    // ou si le mode jeu / plein écran est actif).
-                    var container = Services as ServiceContainer;
-                    var vm = container?.ScanViewModel ?? ServiceContainer.Default.ScanViewModel;
-                    bool ok = vm != null && vm.RequestScheduledScanNow();
+                    // L'interface est ouverte : la demande passe par le bus UI et s'exécute
+                    // dans l'instance courante. Le résultat reflète si un scan a réellement
+                    // démarré (faux si une analyse est déjà en cours ou si le mode jeu /
+                    // plein écran est actif).
+                    bool ok = Services.RequestScheduledScan(ScanType.FullScan);
                     if (!ok)
                     {
                         System.Windows.MessageBox.Show(LocalizationService.GetString("Opt_SchedRunFailed"), LocalizationService.GetString("App_TitleShort"),

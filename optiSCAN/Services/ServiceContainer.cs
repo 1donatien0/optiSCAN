@@ -2,7 +2,6 @@
 using System.Runtime.Versioning;
 using Microsoft.Extensions.DependencyInjection;
 using optiSCAN.Localization;
-using optiSCAN.ViewModels;
 
 namespace optiSCAN.Services
 {
@@ -47,9 +46,6 @@ namespace optiSCAN.Services
         public string ClamActiveEngine => ClamAvBackend.ActiveEngine;
         public YaraEngine Yara { get; }
         public ScanOrchestrator Orchestrator { get; }
-
-        /// <summary>ViewModel du scan courant (assigné par MainWindow après sa création).</summary>
-        public ScanViewModel? ScanViewModel { get; set; }
 
         public FreshclamUpdater FreshclamUpdater { get; }
         public YaraForgeUpdater RulesUpdater { get; }
@@ -269,6 +265,15 @@ namespace optiSCAN.Services
         }
 
         public void RequestQuickScan() => _uiEventBus.RequestQuickScan();
+
+        public event EventHandler<ScheduledScanRequestedEventArgs>? ScheduledScanRequested
+        {
+            add => _uiEventBus.ScheduledScanRequested += value;
+            remove => _uiEventBus.ScheduledScanRequested -= value;
+        }
+
+        public bool RequestScheduledScan(Models.ScanType scanType) =>
+            _uiEventBus.RequestScheduledScan(scanType);
 
         /// <summary>Préférences de l'hôte lancé par le service Windows, sans se relancer lui-même.</summary>
         public void ApplyHostPreferences()

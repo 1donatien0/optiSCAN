@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Interop;
+using optiSCAN.Models;
 using optiSCAN.Native;
 
 namespace optiSCAN.Services
@@ -48,10 +49,14 @@ namespace optiSCAN.Services
             UiNativeMethods.PostMessage((IntPtr)HWND_BROADCAST, WM_SHELL_SCAN, IntPtr.Zero, IntPtr.Zero);
         }
 
-        /// <summary>Demande à l'instance principale d'exécuter le scan planifié (instance secondaire).</summary>
-        public static void NotifyScheduledScanRequest()
+        /// <summary>
+        /// Demande à l'instance principale d'exécuter le scan planifié (instance secondaire).
+        /// Le mode demandé (analyse complète ou rapide) voyage dans <c>wParam</c>.
+        /// </summary>
+        public static void NotifyScheduledScanRequest(ScanType scanType)
         {
-            UiNativeMethods.PostMessage((IntPtr)HWND_BROADCAST, WM_SCHEDULEDSCAN, IntPtr.Zero, IntPtr.Zero);
+            UiNativeMethods.PostMessage(
+                (IntPtr)HWND_BROADCAST, WM_SCHEDULEDSCAN, (IntPtr)(int)scanType, IntPtr.Zero);
         }
 
         /// <summary>
@@ -66,10 +71,13 @@ namespace optiSCAN.Services
             HookMessage(window, WM_SHELL_SCAN, onShellScan);
 
         /// <summary>Écoute les demandes de scan planifié (instance secondaire, « Exécuter maintenant »).</summary>
-        public static void HookScheduledScanRequest(Window window, Action onScheduledScan) =>
+        public static void HookScheduledScanRequest(Window window, Action<int> onScheduledScan) =>
             HookMessage(window, WM_SCHEDULEDSCAN, onScheduledScan);
 
-        private static void HookMessage(Window window, int messageId, Action handler)
+        private static void HookMessage(Window window, int messageId, Action handler) =>
+            HookMessage(window, messageId, _ => handler());
+
+        private static void HookMessage(Window window, int messageId, Action<int> handler)
         {
             window.SourceInitialized += (_, _) =>
             {
@@ -85,7 +93,7 @@ namespace optiSCAN.Services
                     {
                         if (m == messageId)
                         {
-                            try { handler(); } catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Warn("IpcManager", "HookMessage", ex); }
+                            try { handler(w.ToInt32()); } catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Warn("IpcManager", "HookMessage", ex); }
                             handled = true;
                         }
                         return IntPtr.Zero;

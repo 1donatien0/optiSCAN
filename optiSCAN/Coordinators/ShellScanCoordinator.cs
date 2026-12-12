@@ -13,17 +13,20 @@ public sealed class ShellScanCoordinator
     private readonly Dispatcher _dispatcher;
     private readonly NavigationService _navigation;
     private readonly Func<ScanViewModel?> _viewModel;
+    private readonly IUiEventBus _uiEvents;
     private readonly Action _showWindow;
 
     public ShellScanCoordinator(
         Dispatcher dispatcher,
         NavigationService navigation,
         Func<ScanViewModel?> viewModel,
+        IUiEventBus uiEvents,
         Action showWindow)
     {
         _dispatcher = dispatcher;
         _navigation = navigation;
         _viewModel = viewModel;
+        _uiEvents = uiEvents;
         _showWindow = showWindow;
     }
 
@@ -48,18 +51,21 @@ public sealed class ShellScanCoordinator
         }, DispatcherPriority.Normal);
     }
 
-    private void OnScheduledScanRequested()
+    private void OnScheduledScanRequested(int requestedType)
     {
-        var vm = _viewModel();
-        if (vm == null)
+        var scanType = ScheduledScanPolicy.ResolveRequestedScanType(requestedType);
+        if (scanType == null)
         {
-            AppLogger.Warn("ShellScanCoordinator", "Demande de scan planifié sans vue modèle");
+            AppLogger.Warn("ShellScanCoordinator", $"Demande de scan planifié ignorée : mode inconnu ({requestedType})");
             return;
         }
-        AppLogger.Info("ShellScanCoordinator", "Demande de scan planifié reçue — le scan s'exécute dans le fond de l'interface");
-        // Les vérifications (analyse déjà en cours, mode jeu / plein écran) sont faites
-        // par la vue modèle : la demande planifiée ne démarre rien dans ce cas.
-        vm.RequestScheduledScanNow();
+
+        AppLogger.Info("ShellScanCoordinator", $"Demande de scan planifié reçue (mode {scanType}) — exécution dans le fond de l'interface");
+        // La demande passe par le bus UI ; la vue modèle décide (analyse déjà en cours,
+        // mode jeu / plein écran) et journalise le résultat dans le journal de scan.
+        _dispatcher.BeginInvoke(
+            () => _uiEvents.RequestScheduledScan(scanType.Value),
+            DispatcherPriority.Normal);
     }
 
     /// <summary>
