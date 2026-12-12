@@ -308,6 +308,9 @@ namespace optiSCAN
                 || headlessMode == HeadlessScanArguments.Mode.ServiceHost;
 
             base.OnStartup(e);
+            // Réparer au démarrage une entrée Run écrite par une ancienne version avec
+            // Assembly.Location (optiSCAN.dll) ou pointant sur une installation obsolète.
+            AutoStartRegistration.IsRegisteredAndRepair();
             // Thème : ThemeManager.Initialize() dans MainWindow (avant InitializeComponent).
             // Fenêtre principale : seulement ici, après le contrôle d'instance unique (une seconde
             // instance réveille la première sans ouvrir de fenêtre). La session garde la masque
