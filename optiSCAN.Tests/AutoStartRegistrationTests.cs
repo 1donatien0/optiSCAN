@@ -8,6 +8,7 @@ public sealed class AutoStartRegistrationTests
     private const string CurrentExe = @"C:\Program Files\optiSCAN\optiSCAN.exe";
     private const string CurrentDll = @"C:\Program Files\optiSCAN\optiSCAN.dll";
     private const string OldExe = @"C:\Old Install\optiSCAN\optiSCAN.exe";
+    private const string MissingExe = @"C:\Missing Install\optiSCAN\optiSCAN.exe";
 
     [Fact]
     public void BuildCommandLine_quotes_the_executable_path() =>
@@ -44,4 +45,71 @@ public sealed class AutoStartRegistrationTests
     public void IsUpToDate_does_not_require_a_repair_when_executable_is_unavailable() =>
         Assert.True(AutoStartRegistration.IsUpToDate(
             AutoStartRegistration.BuildCommandLine(CurrentDll), null));
+
+    [Fact]
+    public void IsBrokenRegistration_returns_true_when_value_points_to_a_dll() =>
+        Assert.True(AutoStartRegistration.IsBrokenRegistration(
+            AutoStartRegistration.BuildCommandLine(CurrentDll)));
+
+    [Fact]
+    public void IsBrokenRegistration_returns_true_when_value_points_to_a_missing_file() =>
+        Assert.True(AutoStartRegistration.IsBrokenRegistration(
+            AutoStartRegistration.BuildCommandLine(MissingExe)));
+
+    [Fact]
+    public void IsBrokenRegistration_returns_false_when_value_points_to_an_existing_exe()
+    {
+        var path = CreateTempExecutable();
+        try
+        {
+            Assert.False(AutoStartRegistration.IsBrokenRegistration(
+                AutoStartRegistration.BuildCommandLine(path)));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ShouldRepairRegistration_repairs_a_dll_entry() =>
+        Assert.True(AutoStartRegistration.ShouldRepairRegistration(
+            AutoStartRegistration.BuildCommandLine(CurrentDll), CurrentExe));
+
+    [Fact]
+    public void ShouldRepairRegistration_repairs_a_missing_file_entry() =>
+        Assert.True(AutoStartRegistration.ShouldRepairRegistration(
+            AutoStartRegistration.BuildCommandLine(MissingExe), CurrentExe));
+
+    [Fact]
+    public void ShouldRepairRegistration_leaves_a_valid_entry_untouched()
+    {
+        var path = CreateTempExecutable();
+        try
+        {
+            // Entrée valide mais différente du chemin courant : ne pas la réécrire.
+            Assert.False(AutoStartRegistration.ShouldRepairRegistration(
+                AutoStartRegistration.BuildCommandLine(path), CurrentExe));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ShouldRepairRegistration_leaves_the_current_entry_alone() =>
+        Assert.False(AutoStartRegistration.ShouldRepairRegistration(
+            AutoStartRegistration.BuildCommandLine(CurrentExe), CurrentExe));
+
+    [Fact]
+    public void ShouldRepairRegistration_returns_false_for_missing_value() =>
+        Assert.False(AutoStartRegistration.ShouldRepairRegistration(null, CurrentExe));
+
+    private static string CreateTempExecutable()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"optiSCAN_Test_{Guid.NewGuid():N}.exe");
+        File.WriteAllText(path, string.Empty);
+        return path;
+    }
 }

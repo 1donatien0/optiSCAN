@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using Microsoft.Win32;
+using System.IO;
 
 namespace optiSCAN.Services;
 
@@ -23,8 +24,9 @@ internal static class AutoStartRegistration
 
     /// <summary>
     /// Indique si la valeur déjà enregistrée pointe vers l'exécutable courant.
-    /// Une valeur absente, obsolète (ancien chemin) ou pointant sur le DLL est
-    /// considérée comme périmée et doit être réécrite.
+    /// Une valeur absente ou différente est considérée comme périmée, mais seules
+    /// les entrées clairement cassées (voir <see cref="IsBrokenRegistration"/>)
+    /// sont réparées (voir <see cref="ShouldRepairRegistration"/>).
     /// </summary>
     internal static bool IsUpToDate(string? registeredValue, string? executablePath)
     {
@@ -35,8 +37,10 @@ internal static class AutoStartRegistration
     }
 
     /// <summary>
-    /// Lit l'entrée Run, corrige une valeur périmée sans action de l'utilisateur,
-    /// et indique si une entrée existe (pour l'état de la case Options).
+    /// Lit l'entrée Run et indique si une entrée existe (pour l'état de la case Options).
+    /// Ne répare que les entrées clairement cassées (pointant vers une DLL ou vers un
+    /// fichier qui n'existe plus) : une valeur valide mais différente du chemin courant
+    /// (build de dev, copie portable) est laissée seule.
     /// </summary>
     internal static bool IsRegisteredAndRepair()
     {
@@ -46,7 +50,7 @@ internal static class AutoStartRegistration
         {
             using var key = Registry.CurrentUser.OpenSubKey(RegistryKeyPath, writable: expected is not null);
             if (key?.GetValue(AppName) is not string value) return false;
-            if (expected is not null && !IsUpToDate(value, executablePath))
+            if (expected is not null && ShouldRepairRegistration(value, executablePath))
             {
                 key.SetValue(AppName, expected);
                 AppLogger.Info("AutoStartRegistration", "Entrée Run obsolète réparée");
@@ -58,6 +62,39 @@ internal static class AutoStartRegistration
             AppLogger.Warn("AutoStartRegistration", "IsRegisteredAndRepair", ex);
             return false;
         }
+    }
+
+    /// <summary>
+    /// Indique si l'entrée enregistrée doit être réécrite avec le chemin courant :
+    /// uniquement si elle est périmée (différente de l'exécutable courant) et clairement
+    /// cassée (pointant vers une DLL ou vers un fichier qui n'existe plus).
+    /// </summary>
+    internal static bool ShouldRepairRegistration(string? registeredValue, string? executablePath)
+    {
+        if (string.IsNullOrWhiteSpace(registeredValue)) return false;
+        if (IsUpToDate(registeredValue, executablePath)) return false;
+        return IsBrokenRegistration(registeredValue);
+    }
+
+    /// <summary>
+    /// Indique si la valeur enregistrée est clairement cassée : le chemin pointe
+    /// vers une DLL ou vers un fichier qui n'existe plus.
+    /// </summary>
+    internal static bool IsBrokenRegistration(string? registeredValue)
+    {
+        var path = ExtractRegisteredPath(registeredValue);
+        if (path is null) return false;
+        if (path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) return true;
+        return !File.Exists(path);
+    }
+
+    private static string? ExtractRegisteredPath(string? registeredValue)
+    {
+        if (string.IsNullOrWhiteSpace(registeredValue)) return null;
+        var trimmed = registeredValue.Trim();
+        if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
+            trimmed = trimmed.Substring(1, trimmed.Length - 2);
+        return trimmed.Length > 0 ? trimmed : null;
     }
 
     /// <summary>Active ou désactive l'entrée Run.</summary>
