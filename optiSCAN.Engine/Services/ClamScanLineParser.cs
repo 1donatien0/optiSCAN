@@ -45,6 +45,7 @@ namespace optiSCAN.Services
 
                 if ((exclusions ?? new DefaultExclusionSettingsAccessor()).Current.IsFileExcluded(filePath))
                 {
+                    result.FilesScanned++;
                     result.SuppressedDetections++;
                     return;
                 }
@@ -66,6 +67,7 @@ namespace optiSCAN.Services
                     DetectedBy = "ClamAV",
                 };
                 result.Threats.Add(threat);
+                result.FilesScanned++;
 
                 progress?.Report(ClamProgress(result, ScanPhase.ThreatFound,
                     $"{threat.VirusName} — {filePath}", filePath, threat));
