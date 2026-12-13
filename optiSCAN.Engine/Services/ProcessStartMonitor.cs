@@ -83,7 +83,7 @@ namespace optiSCAN.Services
         internal const string TraceQuery = "SELECT * FROM Win32_ProcessStartTrace";
 
         internal const string PollingQuery =
-            "SELECT * FROM __InstanceCreationEvent WITHIN 1 WHERE TargetInstance ISA 'Win32_Process';"
+            "SELECT * FROM __InstanceCreationEvent WITHIN 1 WHERE TargetInstance ISA 'Win32_Process'";
 
         /// <summary>Factory pour créer un <see cref="ManagementEventWatcher"/> (injectable en test).</summary>
         internal static Func<string, ManagementEventWatcher> WatcherCreator { get; set; } =
