@@ -7,3 +7,6 @@ EXPORTS
     OptiscanClassifyPipeBusy PRIVATE
     OptiscanClassifyUntrustedServer PRIVATE
     OptiscanPipeRetryDelayMs PRIVATE
+    OptiscanRemainingMs PRIVATE
+    OptiscanScanBudgetMs PRIVATE
+    OptiscanScanBufferViaPipeForTest PRIVATE

@@ -17,19 +17,35 @@ namespace optiscan::ipc {
 
 namespace {
 
-// Une tentative. Le service qui tourne est réessayé dans le budget kIoTimeoutMs.
+// Une tentative de connexion.
 constexpr DWORD kConnectTimeoutMs = 250;
-// Analyse d'un contenu (clamd + YARA dans l'AppContainer) : au-delà, le contenu passe.
+// Borne d'un seul I/O : le budget global de l'appel Scan prime sur cette valeur.
 constexpr DWORD kIoTimeoutMs = 3000;
 // Même plafond que le cadrage JSON côté .NET (ProtectionPipeJsonFraming).
 constexpr size_t kMaxResponseBytes = 1024 * 1024;
 constexpr wchar_t kServiceName[] = L"optiSCANProtection";
 
-bool WaitIo(HANDLE pipe, OVERLAPPED& ov, BOOL started, DWORD& transferred)
+unsigned long RemainingMsValue(ULONGLONG nowTick, ULONGLONG deadlineTick)
+{
+    if (nowTick >= deadlineTick)
+        return 0;
+    const ULONGLONG left = deadlineTick - nowTick;
+    return left > 0xFFFFFFFFULL ? 0xFFFFFFFFUL : static_cast<unsigned long>(left);
+}
+
+bool WaitIo(HANDLE pipe, OVERLAPPED& ov, BOOL started, DWORD& transferred, ULONGLONG deadlineTick)
 {
     if (!started && GetLastError() != ERROR_IO_PENDING)
         return false;
-    if (!GetOverlappedResultEx(pipe, &ov, &transferred, kIoTimeoutMs, FALSE))
+    const unsigned long left = RemainingMsValue(GetTickCount64(), deadlineTick);
+    if (left == 0)
+    {
+        CancelIoEx(pipe, &ov);
+        GetOverlappedResult(pipe, &ov, &transferred, TRUE);
+        return false;
+    }
+    const DWORD waitMs = left < kIoTimeoutMs ? static_cast<DWORD>(left) : kIoTimeoutMs;
+    if (!GetOverlappedResultEx(pipe, &ov, &transferred, waitMs, FALSE))
     {
         CancelIoEx(pipe, &ov);
         GetOverlappedResult(pipe, &ov, &transferred, TRUE);
@@ -38,42 +54,32 @@ bool WaitIo(HANDLE pipe, OVERLAPPED& ov, BOOL started, DWORD& transferred)
     return true;
 }
 
-bool ServiceIsRunning()
+struct ServiceState
 {
-    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
-    if (!scm)
-        return false;
     bool running = false;
-    SC_HANDLE service = OpenServiceW(scm, kServiceName, SERVICE_QUERY_STATUS);
-    if (service)
-    {
-        SERVICE_STATUS_PROCESS status{};
-        DWORD needed = 0;
-        if (QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&status), sizeof(status), &needed))
-            running = status.dwCurrentState == SERVICE_RUNNING;
-        CloseServiceHandle(service);
-    }
-    CloseServiceHandle(scm);
-    return running;
-}
+    DWORD pid = 0;
+};
 
-DWORD QueryServiceProcessId()
+ServiceState QueryServiceState()
 {
+    ServiceState state{};
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
     if (!scm)
-        return 0;
-    DWORD pid = 0;
+        return state;
     SC_HANDLE service = OpenServiceW(scm, kServiceName, SERVICE_QUERY_STATUS);
     if (service)
     {
         SERVICE_STATUS_PROCESS status{};
         DWORD needed = 0;
         if (QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&status), sizeof(status), &needed))
-            pid = status.dwProcessId;
+        {
+            state.running = status.dwCurrentState == SERVICE_RUNNING;
+            state.pid = status.dwProcessId;
+        }
         CloseServiceHandle(service);
     }
     CloseServiceHandle(scm);
-    return pid;
+    return state;
 }
 
 DWORD QueryParentProcessId(DWORD pid)
@@ -115,27 +121,31 @@ bool ImageNameIs(DWORD pid, const wchar_t* expected1, const wchar_t* expected2)
     return _wcsicmp(name, expected1) == 0 || _wcsicmp(name, expected2) == 0;
 }
 
+bool QueryProcessCreation(DWORD pid, ULONGLONG& out)
+{
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process)
+        return false;
+    FILETIME created{}, exited{}, kernel{}, user{};
+    const BOOL ok = GetProcessTimes(process, &created, &exited, &kernel, &user);
+    CloseHandle(process);
+    out = (static_cast<ULONGLONG>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+    return ok != FALSE;
+}
+
 bool ProcessCreatedAfter(DWORD child, DWORD parent)
 {
-    auto creation = [](DWORD pid, ULONGLONG& out) {
-        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        if (!process)
-            return false;
-        FILETIME created{}, exited{}, kernel{}, user{};
-        const BOOL ok = GetProcessTimes(process, &created, &exited, &kernel, &user);
-        CloseHandle(process);
-        out = (static_cast<ULONGLONG>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
-        return ok != FALSE;
-    };
     ULONGLONG childTime = 0, parentTime = 0;
-    if (!creation(child, childTime) || !creation(parent, parentTime))
+    if (!QueryProcessCreation(child, childTime) || !QueryProcessCreation(parent, parentTime))
         return true; // indisponible : les autres contrôles restent appliqués
     return childTime >= parentTime;
 }
 
 // Le serveur doit être le service optiSCAN ou l'hôte qu'il a lancé : un processus quelconque
-// qui occuperait le nom du tube ne reçoit pas le contenu.
-bool IsTrustedServer(HANDLE pipe)
+// qui occuperait le nom du tube ne reçoit pas le contenu. Le PID du service est connu
+// (une seule requête SCM par appel Scan). Un serveur déjà authentifié est reconnu par son PID
+// et son heure de création, ce qui évite le snapshot de processus à chaque bloc.
+bool IsTrustedServer(HANDLE pipe, DWORD servicePid, ScanDeadline& deadline)
 {
     ULONG session = 0;
     if (!GetNamedPipeServerSessionId(pipe, &session) || session != 0)
@@ -143,19 +153,43 @@ bool IsTrustedServer(HANDLE pipe)
     ULONG serverPid = 0;
     if (!GetNamedPipeServerProcessId(pipe, &serverPid) || serverPid == 0)
         return false;
-    if (!ImageNameIs(serverPid, L"optiSCAN.Host.exe", L"optiSCAN.Service.exe"))
-        return false;
-    const DWORD servicePid = QueryServiceProcessId();
     if (servicePid == 0)
         return false;
     if (serverPid == servicePid)
-        return true;
-    return QueryParentProcessId(serverPid) == servicePid && ProcessCreatedAfter(serverPid, servicePid);
+        return ImageNameIs(serverPid, L"optiSCAN.Host.exe", L"optiSCAN.Service.exe");
+
+    if (deadline.trustedServerPid == serverPid && deadline.trustedServerPid != 0)
+    {
+        ULONGLONG created = 0;
+        if (QueryProcessCreation(serverPid, created) && created == deadline.trustedServerCreation)
+        {
+            // Même processus déjà authentifié : on garde les contrôles de session/image,
+            // on évite seulement le snapshot de processus.
+            return ImageNameIs(serverPid, L"optiSCAN.Host.exe", L"optiSCAN.Service.exe");
+        }
+        // PID réutilisé ou QueryProcessCreation a échoué : on retombe sur les contrôles complets.
+        deadline.trustedServerPid = 0;
+        deadline.trustedServerCreation = 0;
+    }
+
+    if (!ImageNameIs(serverPid, L"optiSCAN.Host.exe", L"optiSCAN.Service.exe"))
+        return false;
+    if (QueryParentProcessId(serverPid) != servicePid)
+        return false;
+    ULONGLONG childTime = 0, parentTime = 0;
+    const bool childKnown = QueryProcessCreation(serverPid, childTime);
+    const bool parentKnown = QueryProcessCreation(servicePid, parentTime);
+    if (childKnown && parentKnown && childTime < parentTime)
+        return false;
+    if (childKnown)
+    {
+        deadline.trustedServerPid = serverPid;
+        deadline.trustedServerCreation = childTime;
+    }
+    return true;
 }
 
-} // namespace
-
-bool Exchange(HANDLE pipe, HANDLE event, const std::string& jsonRequest, std::string& jsonResponse)
+bool Exchange(HANDLE pipe, HANDLE event, const std::string& jsonRequest, std::string& jsonResponse, ULONGLONG deadlineTick)
 {
     bool ok = false;
     if (event != nullptr)
@@ -167,9 +201,9 @@ bool Exchange(HANDLE pipe, HANDLE event, const std::string& jsonRequest, std::st
         ov.hEvent = event;
         DWORD transferred = 0;
         BOOL started = WriteFile(pipe, jsonRequest.data(), static_cast<DWORD>(jsonRequest.size()), nullptr, &ov);
-        if (WaitIo(pipe, ov, started, transferred) && transferred == jsonRequest.size())
+        if (WaitIo(pipe, ov, started, transferred, deadlineTick) && transferred == jsonRequest.size())
         {
-            // Lecture jusqu'à la fermeture par le serveur, bornée en taille et en temps.
+            // Lecture jusqu'à la fermeture par le serveur, bornée en taille et par le budget global.
             std::string response;
             std::vector<char> buffer(8192);
             for (;;)
@@ -179,7 +213,7 @@ bool Exchange(HANDLE pipe, HANDLE event, const std::string& jsonRequest, std::st
                 ov.hEvent = event;
                 transferred = 0;
                 started = ReadFile(pipe, buffer.data(), static_cast<DWORD>(buffer.size()), nullptr, &ov);
-                if (!WaitIo(pipe, ov, started, transferred))
+                if (!WaitIo(pipe, ov, started, transferred, deadlineTick))
                 {
                     const DWORD err = GetLastError();
                     ok = (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED) && !response.empty();
@@ -227,21 +261,37 @@ int PipeRetryDelayMs(unsigned long error)
     return 0;
 }
 
-PipeFate ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonRequest, std::string& jsonResponse)
+} // namespace
+
+unsigned long RemainingMs(unsigned long long nowTick, unsigned long long deadlineTick)
 {
-    const bool serviceUp = ServiceIsRunning();
-    const ULONGLONG deadline = GetTickCount64() + kIoTimeoutMs;
+    return RemainingMsValue(static_cast<ULONGLONG>(nowTick), static_cast<ULONGLONG>(deadlineTick));
+}
+
+ScanDeadline BeginScanDeadline()
+{
+    ScanDeadline deadline{};
+    deadline.deadlineTick = GetTickCount64() + kScanBudgetMs;
+    const ServiceState service = QueryServiceState();
+    deadline.serviceRunning = service.running;
+    deadline.servicePid = service.pid;
+    return deadline;
+}
+
+PipeFate ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonRequest, std::string& jsonResponse, ScanDeadline& deadline)
+{
+    const bool serviceUp = deadline.serviceRunning;
     DWORD lastError = ERROR_SUCCESS;
     bool untrusted = false;
 
     for (;;)
     {
         const ULONGLONG now = GetTickCount64();
-        if (serviceUp && now >= deadline)
+        if (serviceUp && now >= deadline.deadlineTick)
             return (untrusted && ClassifyUntrustedServer(1)) || ClassifyPipeBusy(1, lastError)
                 ? PipeFate::Block
                 : PipeFate::FailOpen;
-        const ULONGLONG left = deadline - now;
+        const unsigned long left = RemainingMsValue(now, deadline.deadlineTick);
         const DWORD slice = serviceUp
             ? static_cast<DWORD>(left < kConnectTimeoutMs ? left : kConnectTimeoutMs)
             : kConnectTimeoutMs;
@@ -250,7 +300,7 @@ PipeFate ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonReque
             lastError = GetLastError();
             if (!serviceUp)
                 return PipeFate::FailOpen;
-            if (GetTickCount64() >= deadline)
+            if (GetTickCount64() >= deadline.deadlineTick)
                 return ClassifyPipeBusy(1, lastError) ? PipeFate::Block : PipeFate::FailOpen;
             const int pause = PipeRetryDelayMs(lastError);
             if (pause > 0)
@@ -271,7 +321,7 @@ PipeFate ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonReque
             lastError = GetLastError();
             if (!serviceUp)
                 return PipeFate::FailOpen;
-            if (GetTickCount64() >= deadline)
+            if (GetTickCount64() >= deadline.deadlineTick)
                 return ClassifyPipeBusy(1, lastError) ? PipeFate::Block : PipeFate::FailOpen;
             const int pause = PipeRetryDelayMs(lastError);
             if (pause > 0)
@@ -280,7 +330,7 @@ PipeFate ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonReque
         }
 
         HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!IsTrustedServer(pipe))
+        if (!IsTrustedServer(pipe, deadline.servicePid, deadline))
         {
             // Service en cours, tube tenu par un autre processus : le vrai hôte peut revenir.
             if (event != nullptr)
@@ -289,19 +339,42 @@ PipeFate ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonReque
             if (!ClassifyUntrustedServer(serviceUp ? 1 : 0))
                 return PipeFate::FailOpen;
             untrusted = true;
-            if (GetTickCount64() >= deadline)
+            if (GetTickCount64() >= deadline.deadlineTick)
                 return PipeFate::Block;
-            Sleep(static_cast<DWORD>(kRetryPauseMs));
+            const unsigned long leftMs = RemainingMsValue(GetTickCount64(), deadline.deadlineTick);
+            const DWORD pause = leftMs < static_cast<unsigned long>(kRetryPauseMs)
+                ? static_cast<DWORD>(leftMs)
+                : static_cast<DWORD>(kRetryPauseMs);
+            if (pause > 0)
+                Sleep(pause);
             continue;
         }
 
-        const bool ok = event != nullptr && Exchange(pipe, event, jsonRequest, jsonResponse);
+        const bool ok = event != nullptr && Exchange(pipe, event, jsonRequest, jsonResponse, deadline.deadlineTick);
         if (event != nullptr)
             CloseHandle(event);
         CloseHandle(pipe);
-        // Serveur fiable : une erreur d'échange reste « non détecté ».
+        // Serveur fiable : une erreur d'échange ou l'échéance atteinte reste « non détecté ».
         return ok ? PipeFate::Ok : PipeFate::FailOpen;
     }
+}
+
+PipeFate ScanBufferViaPipe(const wchar_t* pipeName, const std::string& jsonRequest, std::string& jsonResponse)
+{
+    ScanDeadline deadline = BeginScanDeadline();
+    return ScanBufferViaPipe(pipeName, jsonRequest, jsonResponse, deadline);
+}
+
+int ScanBufferViaPipeForTest(const wchar_t* pipeName, const char* jsonRequest,
+    unsigned long long deadlineTick, int serviceRunning, unsigned long servicePid)
+{
+    ScanDeadline deadline{};
+    deadline.deadlineTick = static_cast<ULONGLONG>(deadlineTick);
+    deadline.serviceRunning = serviceRunning != 0;
+    deadline.servicePid = static_cast<DWORD>(servicePid);
+    std::string response;
+    const PipeFate fate = ScanBufferViaPipe(pipeName, jsonRequest ? jsonRequest : "{}", response, deadline);
+    return static_cast<int>(fate);
 }
 
 } // namespace optiscan::ipc
@@ -319,4 +392,21 @@ extern "C" __declspec(dllexport) int OptiscanClassifyUntrustedServer(int service
 extern "C" __declspec(dllexport) int OptiscanPipeRetryDelayMs(unsigned long error)
 {
     return optiscan::ipc::PipeRetryDelayMs(error);
+}
+
+extern "C" __declspec(dllexport) unsigned long OptiscanRemainingMs(unsigned long long nowTick, unsigned long long deadlineTick)
+{
+    return optiscan::ipc::RemainingMs(nowTick, deadlineTick);
+}
+
+extern "C" __declspec(dllexport) int OptiscanScanBudgetMs()
+{
+    return static_cast<int>(optiscan::ipc::kScanBudgetMs);
+}
+
+// Test natif : scan d'un bloc avec budget/service fournis (pas de requête SCM).
+extern "C" __declspec(dllexport) int OptiscanScanBufferViaPipeForTest(const wchar_t* pipeName, const char* jsonRequest,
+    unsigned long long deadlineTick, int serviceRunning, unsigned long servicePid)
+{
+    return optiscan::ipc::ScanBufferViaPipeForTest(pipeName, jsonRequest, deadlineTick, serviceRunning, servicePid);
 }
