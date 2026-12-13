@@ -104,6 +104,18 @@ public sealed class AmsiScanBufferTests
     }
 
     [Fact]
+    public async Task Utf16_with_non_latin_prefix_is_scanned_as_text()
+    {
+        var yara = new MarkerYara();
+        var script = "# " + new string('\u041f', 600) + "\nWrite-Host '" + Marker + "'";
+        var threat = await WithServer(true, yara, c =>
+            c.ScanBufferAsync(Encoding.Unicode.GetBytes(script), "amsi_content.ps1"));
+        Assert.True(threat.Ok, threat.Message);
+        Assert.False(threat.Clean);
+        Assert.Equal("Test.Amsi.Marker", threat.ThreatName);
+    }
+
+    [Fact]
     public void Utf16_detection_leaves_binary_content_untouched()
     {
         var utf16 = Encoding.Unicode.GetBytes("Write-Host 'é'");
@@ -114,6 +126,73 @@ public sealed class AmsiScanBufferTests
         Assert.Same(binary, ProtectionPipeServer.NormalizeAmsiText(binary));
         var ascii = Encoding.ASCII.GetBytes("Get-Process");
         Assert.Same(ascii, ProtectionPipeServer.NormalizeAmsiText(ascii));
+    }
+
+    [Fact]
+    public void Utf16_with_non_latin_prefix_is_converted()
+    {
+        var prefix = new string('\u041f', 600); // cyrillique, octet haut != 0
+        var script = "# " + prefix + "\nWrite-Host 'marker'";
+        var bytes = Encoding.Unicode.GetBytes(script);
+
+        var normalized = ProtectionPipeServer.NormalizeAmsiText(bytes);
+
+        Assert.Equal(script, Encoding.UTF8.GetString(normalized));
+    }
+
+    [Fact]
+    public void Utf16_with_lone_surrogate_is_still_converted()
+    {
+        var bytes = Encoding.Unicode.GetBytes("Write-Host 'ok'").ToList();
+        // substitue un high surrogate isolé (0xD800) à la place de 'o' (0x006F)
+        var index = "Write-H".Length * 2;
+        bytes[index] = 0x00;
+        bytes[index + 1] = 0xD8;
+
+        var normalized = ProtectionPipeServer.NormalizeAmsiText(bytes.ToArray());
+
+        var text = Encoding.UTF8.GetString(normalized);
+        Assert.Contains("Write-H", text, StringComparison.Ordinal);
+        Assert.Contains("st 'ok'", text, StringComparison.Ordinal);
+        Assert.Contains('\uFFFD', text);
+    }
+
+    [Fact]
+    public void Utf16_with_split_surrogate_pair_at_end_is_still_converted()
+    {
+        // "A" + high surrogate U+D800 en dernière unité : paire coupée en fin de tampon
+        var bytes = new byte[] { 0x41, 0x00, 0x00, 0xD8, 0x42, 0x00 };
+
+        var normalized = ProtectionPipeServer.NormalizeAmsiText(bytes);
+
+        var text = Encoding.UTF8.GetString(normalized);
+        Assert.StartsWith("A", text, StringComparison.Ordinal);
+        Assert.EndsWith("B", text, StringComparison.Ordinal);
+        Assert.Contains('\uFFFD', text);
+    }
+
+    [Fact]
+    public void Utf16_odd_length_is_converted()
+    {
+        var bytes = Encoding.Unicode.GetBytes("Write-Host 'odd'").ToList();
+        bytes.Add(0x00); // octet final orphelin
+
+        var normalized = ProtectionPipeServer.NormalizeAmsiText(bytes.ToArray());
+
+        Assert.Equal("Write-Host 'odd'", Encoding.UTF8.GetString(normalized));
+    }
+
+    [Fact]
+    public void Utf16_detection_handles_non_latin_scripts()
+    {
+        var greek = "# " + new string('\u03B1', 200) + "\nWrite-Host 'ok'";
+        Assert.Equal(greek, Encoding.UTF8.GetString(ProtectionPipeServer.NormalizeAmsiText(Encoding.Unicode.GetBytes(greek))));
+
+        var cjk = "# " + new string('\u4E2D', 200) + "\nWrite-Host 'ok'";
+        Assert.Equal(cjk, Encoding.UTF8.GetString(ProtectionPipeServer.NormalizeAmsiText(Encoding.Unicode.GetBytes(cjk))));
+
+        var bomCyr = new byte[] { 0xFF, 0xFE }.Concat(Encoding.Unicode.GetBytes("# " + new string('\u041f', 50) + "\nWrite-Host 'ok'")).ToArray();
+        Assert.Contains("Write-Host 'ok'", Encoding.UTF8.GetString(ProtectionPipeServer.NormalizeAmsiText(bomCyr)), StringComparison.Ordinal);
     }
 
     [Fact]
