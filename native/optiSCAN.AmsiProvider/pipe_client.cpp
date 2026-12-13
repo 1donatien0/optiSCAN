@@ -161,13 +161,13 @@ bool IsTrustedServer(HANDLE pipe, DWORD servicePid, ScanDeadline& deadline)
     if (deadline.trustedServerPid == serverPid && deadline.trustedServerPid != 0)
     {
         ULONGLONG created = 0;
-        if (!QueryProcessCreation(serverPid, created) || created == deadline.trustedServerCreation)
+        if (QueryProcessCreation(serverPid, created) && created == deadline.trustedServerCreation)
         {
             // Même processus déjà authentifié : on garde les contrôles de session/image,
             // on évite seulement le snapshot de processus.
             return ImageNameIs(serverPid, L"optiSCAN.Host.exe", L"optiSCAN.Service.exe");
         }
-        // PID réutilisé : on retombe sur les contrôles complets.
+        // PID réutilisé ou QueryProcessCreation a échoué : on retombe sur les contrôles complets.
         deadline.trustedServerPid = 0;
         deadline.trustedServerCreation = 0;
     }
