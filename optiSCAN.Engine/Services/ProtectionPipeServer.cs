@@ -834,6 +834,7 @@ public sealed class ProtectionPipeServer : IDisposable
         int badAscii = 0;
         int zeroLo = 0;
         int badOther = 0;
+        int surrogates = 0;
         int sampled = 0;
 
         Span<int> starts = stackalloc int[5];
@@ -857,7 +858,13 @@ public sealed class ProtectionPipeServer : IDisposable
                 int i = p * 2;
                 byte lo = bytes[i];
                 byte hi = bytes[i + 1];
-                if (hi == 0)
+                var cu = (char)(lo | (hi << 8));
+                if (char.IsSurrogate(cu))
+                {
+                    // paire (ou moitié) de substitution : unité de texte légitime, jamais U+XX00
+                    surrogates++;
+                }
+                else if (hi == 0)
                 {
                     if (lo == 0x09 || lo == 0x0A || lo == 0x0D || (lo >= 0x20 && lo <= 0x7E) || lo >= 0xA0)
                         asciiText++;
@@ -867,15 +874,12 @@ public sealed class ProtectionPipeServer : IDisposable
                 else if (lo == 0)
                 {
                     zeroLo++; // unité U+XX00, rare dans du texte
-                    var cu = (char)(hi << 8);
                     if (char.IsControl(cu))
                         badOther++;
                 }
-                else
+                else if (char.IsControl(cu))
                 {
-                    var cu = (char)(lo | (hi << 8));
-                    if (char.IsControl(cu) && !char.IsSurrogate(cu))
-                        badOther++;
+                    badOther++;
                 }
                 sampled++;
             }
@@ -886,7 +890,9 @@ public sealed class ProtectionPipeServer : IDisposable
             return false;
         // L'ASCII brut lu comme UTF-16LE ne contient jamais d'octet nul ; un vrai texte UTF-16LE
         // contient des unités ASCII (espace, retour ligne, ponctuation, mots-clés) à octet haut nul.
-        var minAscii = Math.Min(4, sampled);
+        // Les surrogates ne sont pas des unités ASCII : la borne porte sur les unités restantes,
+        // sinon un court texte UTF-16 contenant une paire coupée serait rejeté.
+        var minAscii = Math.Min(4, sampled - surrogates);
         if (asciiText < minAscii)
             return false;
         if ((zeroLo + badAscii) > sampled * 0.10)
