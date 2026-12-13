@@ -116,6 +116,120 @@ public sealed class RealTimeProtectionTests
   }
 
   [Fact]
+  public void Start_without_watchable_folder_leaves_no_cache_cleanup_timer()
+  {
+    var orch = new ScanOrchestrator(new FakeClam(), new FakeYara());
+    var rtp = new RealTimeProtection(orch, new QuarantineManager(), new NotificationService());
+    var missing = Path.Combine(Path.GetTempPath(), "optiscan_rtp_missing_" + Guid.NewGuid().ToString("N"));
+
+    try
+    {
+      rtp.Start(new[] { missing });
+      Assert.False(rtp.IsEnabled);
+      Assert.Null(GetCacheCleanupTimer(rtp));
+
+      rtp.Start(new[] { missing });
+      Assert.False(rtp.IsEnabled);
+      Assert.Null(GetCacheCleanupTimer(rtp));
+    }
+    finally
+    {
+      rtp.Dispose();
+    }
+  }
+
+  [Fact]
+  public void Start_again_after_protection_dropped_disposes_previous_cache_cleanup_timer()
+  {
+    var dir = Path.Combine(Path.GetTempPath(), "optiscan_rtp_timer_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    var orch = new ScanOrchestrator(new FakeClam(), new FakeYara());
+    var rtp = new RealTimeProtection(orch, new QuarantineManager(Path.Combine(dir, "q")), new NotificationService());
+
+    try
+    {
+      rtp.Start(new[] { dir });
+      Assert.True(rtp.IsEnabled);
+      var first = Assert.IsType<System.Threading.Timer>(GetCacheCleanupTimer(rtp));
+
+      // Dernier watcher perdu : la protection retombe à l'arrêt sans passer par Stop().
+      SetIsEnabled(rtp, false);
+      rtp.Start(new[] { dir });
+
+      Assert.True(rtp.IsEnabled);
+      var second = Assert.IsType<System.Threading.Timer>(GetCacheCleanupTimer(rtp));
+      Assert.NotSame(first, second);
+      AssertTimerDisposed(first);
+    }
+    finally
+    {
+      rtp.Dispose();
+      try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+    }
+  }
+
+  [Fact]
+  public void Stop_disposes_cache_cleanup_timer()
+  {
+    var dir = Path.Combine(Path.GetTempPath(), "optiscan_rtp_stop_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    var orch = new ScanOrchestrator(new FakeClam(), new FakeYara());
+    var rtp = new RealTimeProtection(orch, new QuarantineManager(Path.Combine(dir, "q")), new NotificationService());
+
+    try
+    {
+      rtp.Start(new[] { dir });
+      var timer = Assert.IsType<System.Threading.Timer>(GetCacheCleanupTimer(rtp));
+
+      rtp.Stop();
+
+      Assert.Null(GetCacheCleanupTimer(rtp));
+      AssertTimerDisposed(timer);
+    }
+    finally
+    {
+      rtp.Dispose();
+      try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+    }
+  }
+
+  [Fact]
+  public async Task Last_watcher_recovery_failure_disposes_cache_cleanup_timer()
+  {
+    if (!OperatingSystem.IsWindows())
+      return;
+
+    var dir = Path.Combine(Path.GetTempPath(), "optiscan_rtp_recover_" + Guid.NewGuid().ToString("N"));
+    var missing = Path.Combine(Path.GetTempPath(), "optiscan_rtp_recover_missing_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    var orch = new ScanOrchestrator(new FakeClam(), new FakeYara());
+    var rtp = new RealTimeProtection(orch, new QuarantineManager(Path.Combine(dir, "q")), new NotificationService());
+
+    try
+    {
+      rtp.Start(new[] { dir });
+      var timer = Assert.IsType<System.Threading.Timer>(GetCacheCleanupTimer(rtp));
+      var watcher = GetSingleWatcher(rtp);
+
+      var method = typeof(RealTimeProtection).GetMethod(
+          "RecoverWatcherAsync",
+          System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+      Assert.NotNull(method);
+      var recovery = (Task<FileSystemWatcher?>)method!.Invoke(rtp, [watcher, missing, CancellationToken.None])!;
+      await recovery;
+
+      Assert.False(rtp.IsEnabled);
+      Assert.Null(GetCacheCleanupTimer(rtp));
+      AssertTimerDisposed(timer);
+    }
+    finally
+    {
+      rtp.Dispose();
+      try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+    }
+  }
+
+  [Fact]
   public async Task ScanFileAsync_raises_ThreatDetected_when_orchestrator_finds_threat()
   {
     var dir = Path.Combine(Path.GetTempPath(), "optiscan_rtp_threat_" + Guid.NewGuid().ToString("N"));
@@ -141,6 +255,48 @@ public sealed class RealTimeProtectionTests
       rtp.Dispose();
       try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
     }
+  }
+
+  private static void AssertTimerDisposed(System.Threading.Timer timer)
+  {
+    // Selon la version du runtime, Change sur un timer libéré lève ObjectDisposedException
+    // ou rend false (.NET 10) ; les deux prouvent que le timer n'est plus actif.
+    try
+    {
+      Assert.False(timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan));
+    }
+    catch (ObjectDisposedException)
+    {
+    }
+  }
+
+  private static System.Threading.Timer? GetCacheCleanupTimer(RealTimeProtection rtp)
+  {
+    var field = typeof(RealTimeProtection).GetField(
+        "_cacheCleanupTimer",
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+    Assert.NotNull(field);
+    return (System.Threading.Timer?)field!.GetValue(rtp);
+  }
+
+  private static void SetIsEnabled(RealTimeProtection rtp, bool value)
+  {
+    var field = typeof(RealTimeProtection).GetField(
+        "_isEnabled",
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+    Assert.NotNull(field);
+    field!.SetValue(rtp, value);
+  }
+
+  private static FileSystemWatcher GetSingleWatcher(RealTimeProtection rtp)
+  {
+    var field = typeof(RealTimeProtection).GetField(
+        "_watchers",
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+    Assert.NotNull(field);
+    var watchers = Assert.IsType<List<FileSystemWatcher>>(field!.GetValue(rtp));
+    lock (watchers)
+      return Assert.Single(watchers);
   }
 
   private static async Task InvokeScanFileAsync(

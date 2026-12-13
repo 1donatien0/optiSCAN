@@ -206,19 +206,26 @@ namespace optiSCAN.Services
             foreach (var folder in watchPaths)
                 AddWatcher(folder);
 
-            // Cleanup périodique du cache : toutes les 5 min, on supprime les
-            // entrées de plus de 5 min. Indépendant de l'arrivée d'événements,
-            // ce qui évite la croissance silencieuse du cache si la machine reste inactive.
-            _cacheCleanupTimer = new System.Threading.Timer(
-                _ => { try { CleanupRecentCache(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* swallow */ } },
-                state: null,
-                dueTime: TimeSpan.FromMinutes(5),
-                period: TimeSpan.FromMinutes(5));
-
             lock (_watcherEventGate)
             {
                 lock (_watchers)
                     _isEnabled = !_disposed && _isEnabled && _watchers.Count > 0;
+
+                // Cleanup périodique du cache : toutes les 5 min, on supprime les
+                // entrées de plus de 5 min. Indépendant de l'arrivée d'événements,
+                // ce qui évite la croissance silencieuse du cache si la machine reste inactive.
+                // Créé seulement si la protection démarre vraiment, et l'ancien timer est
+                // libéré sous le même verrou que _isEnabled pour que Stop() ne puisse pas
+                // en manquer un : sinon il survivrait à chaque Start() sans Stop().
+                DisposeCacheCleanupTimerUnderLock();
+                if (_isEnabled)
+                {
+                    _cacheCleanupTimer = new System.Threading.Timer(
+                        _ => { try { CleanupRecentCache(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* swallow */ } },
+                        state: null,
+                        dueTime: TimeSpan.FromMinutes(5),
+                        period: TimeSpan.FromMinutes(5));
+                }
             }
             WriteLog(_isEnabled
                 ? $"Surveillance temps réel activée ({_watchers.Count} dossier(s) surveillé(s))"
@@ -237,11 +244,9 @@ namespace optiSCAN.Services
                 _isEnabled = false;
                 _watcherRecoveryLifetime?.Cancel();
                 _watcherRecoveryStates.Clear();
+                DisposeCacheCleanupTimerUnderLock();
             }
             ClearHealthIssues();
-
-            _cacheCleanupTimer?.Dispose();
-            _cacheCleanupTimer = null;
 
             lock (_watchers)
             {
@@ -260,6 +265,17 @@ namespace optiSCAN.Services
                 _recentlyScanned.Clear();
 
             WriteLog("Surveillance temps réel désactivée");
+        }
+
+        /// <summary>
+        /// Libère le timer de nettoyage du cache. À appeler sous <see cref="_watcherEventGate"/> :
+        /// c'est le verrou qui protège l'assignation du champ dans <see cref="Start(IEnumerable{string})"/>,
+        /// sans lui <see cref="Stop"/> pourrait libérer un timer que <see cref="Start"/> remplace juste après.
+        /// </summary>
+        private void DisposeCacheCleanupTimerUnderLock()
+        {
+            _cacheCleanupTimer?.Dispose();
+            _cacheCleanupTimer = null;
         }
 
         private FileSystemWatcher? AddWatcher(string path)
@@ -749,8 +765,15 @@ namespace optiSCAN.Services
                 var replacementWatcher = AddWatcher(path);
                 if (replacementWatcher == null)
                 {
-                    lock (_watchers)
-                        _isEnabled = _watchers.Count > 0;
+                    lock (_watcherEventGate)
+                    {
+                        lock (_watchers)
+                            _isEnabled = _watchers.Count > 0;
+                        // Plus aucun dossier surveillé : la protection est arrêtée, le timer
+                        // de nettoyage ne doit pas continuer à tourner pour autant.
+                        if (!_isEnabled)
+                            DisposeCacheCleanupTimerUnderLock();
+                    }
                     WriteLog($"Surveillance non rétablie : {PathRedaction.RedactPath(path)}");
                     SetHealthIssue(path, $"surveillance non rétablie : {PathRedaction.RedactPath(path)}");
                     return null;
