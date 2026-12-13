@@ -873,16 +873,9 @@ public sealed class ProtectionPipeServer : IDisposable
                 }
                 else if (lo == 0)
                 {
-                    if (cu >= 0xD800 && cu <= 0xDFFF)
-                    {
-                        surrogates++;
-                    }
-                    else
-                    {
-                        zeroLo++; // unité U+XX00, rare dans du texte
-                        if (char.IsControl(cu))
-                            badOther++;
-                    }
+                    zeroLo++; // unité U+XX00, rare dans du texte
+                    if (char.IsControl(cu))
+                        badOther++;
                 }
                 else if (char.IsControl(cu))
                 {
@@ -899,7 +892,7 @@ public sealed class ProtectionPipeServer : IDisposable
         // contient des unités ASCII (espace, retour ligne, ponctuation, mots-clés) à octet haut nul.
         // Les surrogates ne sont pas des unités ASCII : la borne porte sur les unités restantes,
         // sinon un court texte UTF-16 contenant une paire coupée serait rejeté.
-        var minAscii = sampled - surrogates;
+        var minAscii = Math.Min(4, sampled - surrogates);
         if (asciiText < minAscii)
             return false;
         if ((zeroLo + badAscii) > sampled * 0.10)
