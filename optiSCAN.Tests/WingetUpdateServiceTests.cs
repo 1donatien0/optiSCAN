@@ -127,6 +127,115 @@ public sealed class WingetUpdateServiceTests
         Assert.Equal("7.0.0", parsed[1].Version);
     }
 
+    // ── Colonnes alignées sur la largeur d'affichage ─────────────────────
+    // winget aligne ses colonnes à l'écran : un caractère pleine largeur (CJK,
+    // forme pleine largeur, emoji) occupe deux colonnes mais un seul char. Les
+    // lignes ci-dessous sont donc construites par colonne d'affichage, comme le
+    // fait winget, et non réalignées à la main.
+
+    private static readonly int[] UpgradeStarts = [0, 8, 24, 32, 42];
+    private static readonly int[] ListStarts = [0, 8, 24, 38, 52];
+
+    [Fact]
+    public void ParseUpgradeOutput_reads_rows_with_wide_characters()
+    {
+        var header = AlignedRow(UpgradeStarts, "Name", "Id", "Version", "Available", "Source");
+        var output = Table(header,
+            AlignedRow(UpgradeStarts, "\u5FAE\u4FE1", "Tencent.WeChat", "3.9.0", "3.9.12", "winget"),
+            AlignedRow(UpgradeStarts, "\uFF21\uFF22", "Foo.Full", "1.0.0", "2.0.0", "winget"),
+            AlignedRow(UpgradeStarts, "\U0001F600", "Foo.Emoji", "1.0", "2.0", "winget"),
+            AlignedRow(UpgradeStarts, "7-Zip", "7zip.7zip", "23.01", "24.08", "winget"));
+
+        var parsed = WingetUpdateService.ParseUpgradeOutput(output);
+
+        Assert.Equal(4, parsed.Count);
+        Assert.Equal(
+            ["\u5FAE\u4FE1", "\uFF21\uFF22", "\U0001F600", "7-Zip"],
+            parsed.Select(p => p.Name).ToList());
+        Assert.Equal(
+            ["Tencent.WeChat", "Foo.Full", "Foo.Emoji", "7zip.7zip"],
+            parsed.Select(p => p.Id).ToList());
+        Assert.Equal(
+            ["3.9.0", "1.0.0", "1.0", "23.01"],
+            parsed.Select(p => p.InstalledVersion).ToList());
+        Assert.Equal(
+            ["3.9.12", "2.0.0", "2.0", "24.08"],
+            parsed.Select(p => p.AvailableVersion).ToList());
+    }
+
+    [Fact]
+    public void ParseListOutput_reads_rows_with_wide_characters()
+    {
+        var header = AlignedRow(ListStarts, "Name", "Id", "Version", "Available", "Source");
+        var output = Table(header,
+            AlignedRow(ListStarts, "\u5FAE\u4FE1", "Tencent.WeChat", "3.9.0", "3.9.12", "winget"),
+            AlignedRow(ListStarts, "\uFF21\uFF22", "Foo.Full", "1.0.0", "2.0.0", "winget"),
+            AlignedRow(ListStarts, "\U0001F600", "Foo.Emoji", "1.0", "2.0", "winget"),
+            AlignedRow(ListStarts, "7-Zip", "7zip.7zip", "23.01", "24.08", "winget"));
+
+        var parsed = WingetUpdateService.ParseListOutput(output);
+
+        Assert.Equal(4, parsed.Count);
+        Assert.Equal(
+            ["Tencent.WeChat", "Foo.Full", "Foo.Emoji", "7zip.7zip"],
+            parsed.Select(p => p.Id).ToList());
+        Assert.Equal(
+            ["3.9.0", "1.0.0", "1.0", "23.01"],
+            parsed.Select(p => p.Version).ToList());
+    }
+
+    [Fact]
+    public void ParseUpgradeOutput_maps_header_columns_by_display_width()
+    {
+        var header = AlignedRow(UpgradeStarts, "\u540D\u524D", "Id", "Version", "Available", "Source");
+        var output = Table(header,
+            AlignedRow(UpgradeStarts, "\u5FAE\u4FE1", "Tencent.WeChat", "3.9.0", "3.9.12", "winget"));
+
+        var parsed = WingetUpdateService.ParseUpgradeOutput(output);
+
+        var update = Assert.Single(parsed);
+        Assert.Equal("Tencent.WeChat", update.Id);
+        Assert.Equal("3.9.0", update.InstalledVersion);
+        Assert.Equal("3.9.12", update.AvailableVersion);
+    }
+
+    private static string Table(string header, params string[] rows) =>
+        string.Join('\n', [header, new string('-', DisplayWidth(header)), .. rows]);
+
+    /// <summary>Place chaque cellule à sa colonne d'affichage, comme winget.</summary>
+    private static string AlignedRow(IReadOnlyList<int> starts, params string[] cells)
+    {
+        var line = new System.Text.StringBuilder();
+        for (var i = 0; i < cells.Length; i++)
+        {
+            while (DisplayWidth(line.ToString()) < starts[i])
+                line.Append(' ');
+            line.Append(cells[i]);
+        }
+        return line.ToString().TrimEnd();
+    }
+
+    /// <summary>Largeur d'affichage indépendante : 2 pour les caractères larges, 1 sinon.</summary>
+    private static int DisplayWidth(string text)
+    {
+        var width = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            var cp = rune.Value;
+            var wide = cp is >= 0x1100 and <= 0x115F
+                or >= 0x2E80 and <= 0xA4CF
+                or >= 0xAC00 and <= 0xD7A3
+                or >= 0xF900 and <= 0xFAFF
+                or >= 0xFE30 and <= 0xFE6F
+                or >= 0xFF00 and <= 0xFF60
+                or >= 0xFFE0 and <= 0xFFE6
+                or >= 0x1F300 and <= 0x1F64F
+                or >= 0x1F900 and <= 0x1F9FF;
+            width += wide ? 2 : 1;
+        }
+        return width;
+    }
+
     private static string WingetRow(
         string header, string name, string id, string version,
         string available = "", string source = "winget")
