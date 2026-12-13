@@ -15,6 +15,57 @@ public sealed class ClamScanLineParserTests
         Assert.Single(result.Threats);
         Assert.Equal("Eicar-Test-Signature", result.Threats[0].VirusName);
         Assert.Equal("ClamAV", result.Threats[0].DetectedBy);
+        Assert.Equal(1, result.FilesScanned);
+    }
+
+    [Fact]
+    public void ProcessLine_OK_then_FOUND_counts_both_files()
+    {
+        var result = new ScanResult();
+        ClamScanLineParser.ProcessLine(@"C:\temp\clean.txt: OK", result, null);
+        ClamScanLineParser.ProcessLine(@"C:\temp\eicar.com: Eicar-Test-Signature FOUND", result, null);
+
+        Assert.Equal(2, result.FilesScanned);
+    }
+
+    [Fact]
+    public void ProcessLine_FOUND_excluded_counts_file_and_suppresses_detection()
+    {
+        const string infectedPath = @"C:\temp\eicar.com";
+        var accessor = new TestExclusionAccessor(new ExclusionSettings
+        {
+            ExcludedFilePaths = new List<string> { infectedPath },
+        });
+        var result = new ScanResult();
+
+        ClamScanLineParser.ProcessLine($@"{infectedPath}: Eicar-Test-Signature FOUND", result, null, accessor);
+
+        Assert.Equal(1, result.FilesScanned);
+        Assert.Equal(1, result.SuppressedDetections);
+        Assert.Empty(result.Threats);
+    }
+
+    [Fact]
+    public void ProcessLine_FOUND_progress_includes_detected_file()
+    {
+        var progress = new SyncProgress();
+        var result = new ScanResult();
+
+        ClamScanLineParser.ProcessLine(@"C:\temp\clean.txt: OK", result, progress);
+        ClamScanLineParser.ProcessLine(@"C:\temp\eicar.com: Eicar-Test-Signature FOUND", result, progress);
+
+        Assert.Equal(2, progress.ThreatReports.Single());
+    }
+
+    [Fact]
+    public void ProcessLine_stats_after_files_keeps_summary_authoritative()
+    {
+        var result = new ScanResult();
+        ClamScanLineParser.ProcessLine(@"C:\temp\clean.txt: OK", result, null);
+        ClamScanLineParser.ProcessLine(@"C:\temp\eicar.com: Eicar-Test-Signature FOUND", result, null);
+        ClamScanLineParser.ProcessLine("Scanned files: 1", result, null);
+
+        Assert.Equal(1, result.FilesScanned);
     }
 
     [Fact]
@@ -86,11 +137,21 @@ public sealed class ClamScanLineParserTests
     private sealed class SyncProgress : IProgress<ScanProgress>
     {
         public List<int> Reports { get; } = new();
+        public List<int> ThreatReports { get; } = new();
 
         public void Report(ScanProgress value)
         {
             if (value.Phase == ScanPhase.Scanning && value.FilesScanned > 0)
                 Reports.Add(value.FilesScanned);
+            else if (value.Phase == ScanPhase.ThreatFound)
+                ThreatReports.Add(value.FilesScanned);
         }
+    }
+
+    private sealed class TestExclusionAccessor : IExclusionSettingsAccessor
+    {
+        public TestExclusionAccessor(ExclusionSettings current) => Current = current;
+
+        public ExclusionSettings Current { get; }
     }
 }
