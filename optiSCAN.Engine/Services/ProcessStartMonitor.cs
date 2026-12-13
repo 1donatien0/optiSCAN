@@ -31,6 +31,7 @@ namespace optiSCAN.Services
         private ManagementEventWatcher? _watcher;
         private bool _enabled;
         private volatile bool _disposed;
+        private readonly object _lifecycleLock = new();
 
         public event EventHandler<ThreatInfo>? ThreatDetected;
 
@@ -61,25 +62,32 @@ namespace optiSCAN.Services
 
         public void Start()
         {
-            if (_enabled)
-                return;
-
-            // Win32_ProcessStartTrace : événement émis par le noyau à chaque création, sans
-            // interrogation, donc aussi pour un processus qui ne vit qu'une fraction de seconde
-            // (audit V3). Réservé aux administrateurs : disponible dans l'hôte SYSTEM et une
-            // interface élevée. Sinon, repli sur __InstanceCreationEvent, qui interroge la liste
-            // des processus chaque seconde et ne voit pas les processus plus courts.
-            if (TryStartWatcher(TraceQuery, "événements de démarrage du noyau")
-                || TryStartWatcher(PollingQuery, "interrogation WMI chaque seconde ; processus courts non vus"))
+            lock (_lifecycleLock)
             {
-                _enabled = true;
+                if (_enabled || _disposed)
+                    return;
+
+                // Win32_ProcessStartTrace : événement émis par le noyau à chaque création, sans
+                // interrogation, donc aussi pour un processus qui ne vit qu'une fraction de seconde
+                // (audit V3). Réservé aux administrateurs : disponible dans l'hôte SYSTEM et une
+                // interface élevée. Sinon, repli sur __InstanceCreationEvent, qui interroge la liste
+                // des processus chaque seconde et ne voit pas les processus plus courts.
+                if (TryStartWatcher(TraceQuery, "événements de démarrage du noyau")
+                    || TryStartWatcher(PollingQuery, "interrogation WMI chaque seconde ; processus courts non vus"))
+                {
+                    _enabled = true;
+                }
             }
         }
 
         internal const string TraceQuery = "SELECT * FROM Win32_ProcessStartTrace";
 
         internal const string PollingQuery =
-            "SELECT * FROM __InstanceCreationEvent WITHIN 1 WHERE TargetInstance ISA 'Win32_Process'";
+            "SELECT * FROM __InstanceCreationEvent WITHIN 1 WHERE TargetInstance ISA 'Win32_Process';
+
+        /// <summary>Factory pour créer un <see cref="ManagementEventWatcher"/> (injectable en test).</summary>
+        internal static Func<string, ManagementEventWatcher> WatcherCreator { get; set; } =
+            wql => new ManagementEventWatcher(new WqlEventQuery(wql));
 
         /// <summary>Vrai si l'abonnement sans interrogation (<see cref="TraceQuery"/>) est actif.</summary>
         internal bool UsesStartTrace { get; private set; }
@@ -89,7 +97,7 @@ namespace optiSCAN.Services
             ManagementEventWatcher? watcher = null;
             try
             {
-                watcher = new ManagementEventWatcher(new WqlEventQuery(wql));
+                watcher = WatcherCreator(wql);
                 watcher.EventArrived += SurProcessDemarre;
                 watcher.Start();
                 _watcher = watcher;
@@ -112,11 +120,11 @@ namespace optiSCAN.Services
 
         public void Stop()
         {
-            if (!_enabled)
-                return;
-
-            try
+            lock (_lifecycleLock)
             {
+                if (!_enabled)
+                    return;
+
                 if (_watcher != null)
                 {
                     _watcher.EventArrived -= SurProcessDemarre;
@@ -124,15 +132,10 @@ namespace optiSCAN.Services
                     _watcher.Dispose();
                     _watcher = null;
                 }
+                _recentScans.Clear();
+                _enabled = false;
+                AppLogger.Info("ProcessStartMonitor", "Surveillance des processus désactivée");
             }
-            catch (Exception ex) when (!ex.IsFatal())
-            {
-                AppLogger.Warn("ProcessStartMonitor", "Stop", ex);
-            }
-
-            _recentScans.Clear();
-            _enabled = false;
-            AppLogger.Info("ProcessStartMonitor", "Surveillance des processus désactivée");
         }
 
         private void SurProcessDemarre(object sender, EventArrivedEventArgs e)
@@ -414,13 +417,25 @@ namespace optiSCAN.Services
 
         public void Dispose()
         {
-            if (_disposed)
-                return;
-            _disposed = true;
-            Stop();
+            lock (_lifecycleLock)
+            {
+                if (_disposed)
+                    return;
+                _disposed = true;
 
-            // Les tâches en attente abandonnent ; celles qui scannent vont jusqu'au bout et
-            // libèrent leur place. Le sémaphore n'est libéré qu'une fois toutes terminées.
+                // Arrêt du watcher si actif (même logique que Stop())
+                if (_watcher != null)
+                {
+                    _watcher.EventArrived -= SurProcessDemarre;
+                    _watcher.Stop();
+                    _watcher.Dispose();
+                    _watcher = null;
+                }
+                _enabled = false;
+                AppLogger.Info("ProcessStartMonitor", "Surveillance des processus désactivée");
+            }
+
+            // Nettoyage en dehors du lock : lifetime, inflight, sémaphore
             _lifetime.Cancel();
             var pending = _inflight.Keys.ToArray();
             var drained = pending.Length == 0;
