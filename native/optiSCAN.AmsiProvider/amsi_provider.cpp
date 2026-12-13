@@ -151,6 +151,12 @@ public:
                 return S_OK;
 
             const std::wstring appName = ReadStringAttribute(stream, AMSI_ATTRIBUTE_APP_NAME);
+            // Un seul budget pour tout l'appel Scan : les contrôles SCM/processus sont faits une fois
+            // et chaque bloc utilise le temps restant. Tube occupé ou serveur non fiable alors que le
+            // service tourne : blocage jusqu'à l'échéance. Serveur fiable mais trop lent : fail-open
+            // (les blocs restants d'un gros script peuvent ne pas être analysés, comme aujourd'hui
+            // pour un bloc trop lent).
+            auto deadline = optiscan::ipc::BeginScanDeadline();
             ULONGLONG offset = 0;
             while (offset < size)
             {
@@ -177,7 +183,7 @@ public:
                 request += R"("})";
 
                 std::string response;
-                const auto fate = optiscan::ipc::ScanBufferViaPipe(optiscan::ids::kProtectionPipePath, request, response);
+                const auto fate = optiscan::ipc::ScanBufferViaPipe(optiscan::ids::kProtectionPipePath, request, response, deadline);
                 if (fate == optiscan::ipc::PipeFate::Block
                     || (fate == optiscan::ipc::PipeFate::Ok && IsThreatResponse(response)))
                 {

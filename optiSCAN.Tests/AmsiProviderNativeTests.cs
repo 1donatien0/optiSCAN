@@ -227,18 +227,151 @@ public sealed class AmsiProviderNativeTests
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int RetryDelayFn(uint error);
 
-    /// <summary>Une instance du vrai nom de tube, déjà prise : WaitNamedPipe voit un tube occupé.</summary>
-    private static IDisposable? HoldBusyProtectionPipe()
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate uint RemainingMsFn(ulong nowTick, ulong deadlineTick);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ScanBudgetFn();
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ScanBufferForTestFn([MarshalAs(UnmanagedType.LPWStr)] string pipeName,
+        [MarshalAs(UnmanagedType.LPStr)] string jsonRequest,
+        ulong deadlineTick, int serviceRunning, uint servicePid);
+
+    private const int PipeFateOk = 0;
+    private const int PipeFateFailOpen = 1;
+    private const int PipeFateBlock = 2;
+
+    [Fact]
+    public void Scan_budget_and_remaining_time_are_exposed()
+    {
+        var module = LoadProviderOrSkip();
+        if (module == IntPtr.Zero)
+            return;
+        var budget = RequireExport<ScanBudgetFn>(module, "OptiscanScanBudgetMs")();
+        var remaining = RequireExport<RemainingMsFn>(module, "OptiscanRemainingMs");
+        Assert.Equal(3000, budget);
+        Assert.Equal(0u, remaining(100, 100));
+        Assert.Equal(0u, remaining(101, 100));
+        Assert.Equal(250u, remaining(100, 350));
+    }
+
+    [Fact]
+    public void Busy_pipe_blocks_only_until_the_call_deadline()
+    {
+        var module = LoadProviderOrSkip();
+        if (module == IntPtr.Zero)
+            return;
+        var scan = RequireExport<ScanBufferForTestFn>(module, "OptiscanScanBufferViaPipeForTest");
+        var pipeName = "optiSCAN_Busy_" + Guid.NewGuid().ToString("N");
+        using var busy = HoldNamedPipe(pipeName);
+        if (busy == null)
+            return;
+
+        var watch = Stopwatch.StartNew();
+        var fate = scan(pipeName, "{}", (ulong)Environment.TickCount64 + 250, 1, 0);
+        watch.Stop();
+
+        Assert.Equal(PipeFateBlock, fate);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), "budget global dépassé : " + watch.Elapsed);
+    }
+
+    [Fact]
+    public void Missing_pipe_fails_open_at_deadline_when_service_runs()
+    {
+        var module = LoadProviderOrSkip();
+        if (module == IntPtr.Zero)
+            return;
+        var scan = RequireExport<ScanBufferForTestFn>(module, "OptiscanScanBufferViaPipeForTest");
+        var pipeName = "optiSCAN_Missing_" + Guid.NewGuid().ToString("N");
+
+        var watch = Stopwatch.StartNew();
+        var fate = scan(pipeName, "{}", (ulong)Environment.TickCount64 + 200, 1, 0);
+        watch.Stop();
+
+        Assert.Equal(PipeFateFailOpen, fate);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), "tube absent : ne doit pas boucler longtemps (" + watch.Elapsed + ")");
+    }
+
+    [Fact]
+    public void Slow_untrusted_server_blocks_at_the_call_deadline()
+    {
+        var module = LoadProviderOrSkip();
+        if (module == IntPtr.Zero)
+            return;
+        var scan = RequireExport<ScanBufferForTestFn>(module, "OptiscanScanBufferViaPipeForTest");
+        var pipeName = "optiSCAN_Slow_" + Guid.NewGuid().ToString("N");
+        using var server = new SlowPipeServer(pipeName);
+
+        var watch = Stopwatch.StartNew();
+        var fate = scan(pipeName, "{}", (ulong)Environment.TickCount64 + 250, 1, 0);
+        watch.Stop();
+
+        Assert.Equal(PipeFateBlock, fate);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), "serveur lent/non fiable : budget global dépassé (" + watch.Elapsed + ")");
+        Assert.True(server.Accepted >= 1, "le serveur factice devait recevoir une connexion");
+    }
+
+    [Fact]
+    public void One_deadline_bounds_many_chunks_when_service_runs()
+    {
+        var module = LoadProviderOrSkip();
+        if (module == IntPtr.Zero)
+            return;
+        var scan = RequireExport<ScanBufferForTestFn>(module, "OptiscanScanBufferViaPipeForTest");
+        var pipeName = "optiSCAN_Missing_" + Guid.NewGuid().ToString("N");
+        // Service "en cours" mais tube absent : chaque bloc devrait échouer vite, et le budget
+        // global (déjà expiré) doit faire passer le reste sans redémarrer 3 s par bloc.
+        var deadline = (ulong)Environment.TickCount64 - 1; // déjà expiré
+        var watch = Stopwatch.StartNew();
+        int last = PipeFateFailOpen;
+        for (var i = 0; i < 23; i++)
+            last = scan(pipeName, "{}", deadline, 1, 0);
+        watch.Stop();
+
+        Assert.Equal(PipeFateFailOpen, last);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2),
+            "23 blocs ne doivent pas relancer le budget chacun (" + watch.Elapsed + ")");
+    }
+
+    [Fact]
+    public void One_deadline_bounds_many_busy_chunks_when_service_runs()
+    {
+        var module = LoadProviderOrSkip();
+        if (module == IntPtr.Zero)
+            return;
+        var scan = RequireExport<ScanBufferForTestFn>(module, "OptiscanScanBufferViaPipeForTest");
+        var pipeName = "optiSCAN_BusyMany_" + Guid.NewGuid().ToString("N");
+        using var busy = HoldNamedPipe(pipeName);
+        if (busy == null)
+            return;
+
+        var deadline = (ulong)Environment.TickCount64 + 250;
+        var watch = Stopwatch.StartNew();
+        int last = PipeFateBlock;
+        for (var i = 0; i < 10; i++)
+            last = scan(pipeName, "{}", deadline, 1, 0);
+        watch.Stop();
+
+        Assert.Equal(PipeFateBlock, last);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2),
+            "10 blocs occupés ne doivent pas attendre 3 s chacun (" + watch.Elapsed + ")");
+    }
+
+    /// <summary>Une instance de tube, déjà prise : WaitNamedPipe voit un tube occupé.</summary>
+    private static IDisposable? HoldBusyProtectionPipe() => HoldNamedPipe("optiSCAN_Protection");
+
+    private static IDisposable? HoldNamedPipe(string pipeName)
     {
         try
         {
             var server = new System.IO.Pipes.NamedPipeServerStream(
-                "optiSCAN_Protection",
+                pipeName,
                 System.IO.Pipes.PipeDirection.InOut,
                 1,
                 System.IO.Pipes.PipeTransmissionMode.Byte,
                 System.IO.Pipes.PipeOptions.Asynchronous);
-            var client = new System.IO.Pipes.NamedPipeClientStream(".", "optiSCAN_Protection", System.IO.Pipes.PipeDirection.InOut);
+            var client = new System.IO.Pipes.NamedPipeClientStream(".", pipeName, System.IO.Pipes.PipeDirection.InOut);
             var accept = server.WaitForConnectionAsync();
             client.Connect(2000);
             accept.GetAwaiter().GetResult();
@@ -246,7 +379,6 @@ public sealed class AmsiProviderNativeTests
         }
         catch (Exception)
         {
-            // Le service réel tient déjà ce nom : on ne le dispute pas.
             return null;
         }
     }
@@ -257,6 +389,54 @@ public sealed class AmsiProviderNativeTests
         {
             client.Dispose();
             server.Dispose();
+        }
+    }
+
+    /// <summary>Serveur de tube qui accepte mais ne répond jamais (simule un serveur lent/non fiable).</summary>
+    private sealed class SlowPipeServer : IDisposable
+    {
+        private readonly System.IO.Pipes.NamedPipeServerStream _server;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly Task _loop;
+        public int Accepted;
+
+        public SlowPipeServer(string pipeName)
+        {
+            _server = new System.IO.Pipes.NamedPipeServerStream(
+                pipeName,
+                System.IO.Pipes.PipeDirection.InOut,
+                1,
+                System.IO.Pipes.PipeTransmissionMode.Byte,
+                System.IO.Pipes.PipeOptions.Asynchronous);
+            _loop = Task.Run(AcceptLoop);
+        }
+
+        private async Task AcceptLoop()
+        {
+            try
+            {
+                while (!_cts.IsCancellationRequested)
+                {
+                    await _server.WaitForConnectionAsync(_cts.Token);
+                    Interlocked.Increment(ref Accepted);
+                    // Ne lit ni n'écrit : simule un serveur qui ne répond pas.
+                    await Task.Delay(5000, _cts.Token);
+                    if (_server.IsConnected)
+                        _server.Disconnect();
+                }
+            }
+            catch (Exception)
+            {
+                // arrêt normal
+            }
+        }
+
+        public void Dispose()
+        {
+            _cts.Cancel();
+            try { _server.Dispose(); } catch { }
+            try { _loop.Wait(1000); } catch { }
+            _cts.Dispose();
         }
     }
 }
