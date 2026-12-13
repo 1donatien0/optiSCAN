@@ -184,6 +184,22 @@ public sealed class AuditFollowUpTests : IDisposable
         Assert.Equal(0, monitor.InflightCount);
     }
 
+    [Fact]
+    public async Task ProcessStartMonitor_concurrent_start_stop_does_not_throw()
+    {
+        var monitor = new ProcessStartMonitor(
+            new ScanOrchestrator(new NoClam(), new NoYara()),
+            new QuarantineManager(Path.Combine(_root, "q")),
+            new NotificationService());
+
+        var startTask = Task.Run(monitor.Start);
+        var stopTask = Task.Run(monitor.Stop);
+
+        await Task.WhenAll(startTask, stopTask);
+
+        Assert.True(monitor.InflightCount >= 0);
+    }
+
     // ── M12 : listes de menaces publiées jamais modifiées sur place ──────────────
 
     [Fact]
