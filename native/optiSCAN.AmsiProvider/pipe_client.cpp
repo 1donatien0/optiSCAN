@@ -236,6 +236,10 @@ bool Exchange(HANDLE pipe, HANDLE event, const std::string& jsonRequest, std::st
     return ok;
 }
 
+constexpr int kRetryPauseMs = 50;
+
+} // namespace
+
 int ClassifyPipeBusy(int serviceRunning, unsigned long error)
 {
     if (!serviceRunning)
@@ -252,16 +256,12 @@ int ClassifyUntrustedServer(int serviceRunning)
     return serviceRunning ? 1 : 0;
 }
 
-constexpr int kRetryPauseMs = 50;
-
 int PipeRetryDelayMs(unsigned long error)
 {
     if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
         return kRetryPauseMs;
     return 0;
 }
-
-} // namespace
 
 unsigned long RemainingMs(unsigned long long nowTick, unsigned long long deadlineTick)
 {

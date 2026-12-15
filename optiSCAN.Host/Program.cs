@@ -26,9 +26,9 @@ internal static class Program
         if (mode == HeadlessScanArguments.Mode.ClamdStub)
         {
             if (string.Equals(Environment.GetEnvironmentVariable("OPTISCAN_CLAMD_STUB"), "1", StringComparison.Ordinal)
-                && HeadlessScanArguments.TryParseClamdStub(args, out var stubPort))
+                && HeadlessScanArguments.TryParseClamdStub(args, out var stubPort, out var readyFile))
             {
-                try { ClamdLoopbackStub.Run(stubPort); }
+                try { ClamdLoopbackStub.Run(stubPort, readyFile); }
                 catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or ObjectDisposedException) { /* arrêté */ }
             }
             return 0;
@@ -78,6 +78,10 @@ internal static class Program
             AppLogger.Warn("Host", "Refus de --service-host : réservé au service Windows");
             return 3;
         }
+
+        // Clients AMSI/IPC non élevés : OpenProcess(QUERY_LIMITED) sur cet hôte SYSTEM.
+        if (!ProcessQueryAcl.TryAllowAuthenticatedQueryLimited(out var queryAclReason))
+            AppLogger.Warn("Host", "ACE PROCESS_QUERY_LIMITED_INFORMATION absente : " + queryAclReason);
 
         if (!optiSCAN.Platform.InstallLocationTrust.IsCurrentInstallTrusted(out var installReason))
         {

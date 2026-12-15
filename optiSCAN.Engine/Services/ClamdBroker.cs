@@ -978,12 +978,14 @@ internal static class ClamdSocketHandoff
 /// <summary>Répond PONG sur la boucle locale. Sert à prouver l'isolation, pas à scanner.</summary>
 internal static class ClamdLoopbackStub
 {
-    internal static void Run(int port)
+    internal static void Run(int port, string? readyFile = null)
     {
         var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, port);
         listener.Start();
         try
         {
+            if (!string.IsNullOrWhiteSpace(readyFile))
+                File.WriteAllText(readyFile, "ready");
             while (true)
             {
                 using var client = listener.AcceptTcpClient();

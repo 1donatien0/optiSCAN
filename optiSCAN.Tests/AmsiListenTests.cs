@@ -60,7 +60,9 @@ public sealed class AmsiListenTests
             }
 
             Assert.True(sawReady, "le flot n'a pas ouvert ses connexions muettes");
-            await Task.Delay(300);
+            // Laisser le serveur enregistrer la saturation (NoteAccountSaturated est synchrone
+            // au début d'AcceptLimitedAsync, mais la boucle d'écoute peut avoir du retard en CI).
+            await Task.Delay(1000);
             scan = StartScript(scanPath, pipeName);
             var output = await scan.StandardOutput.ReadToEndAsync();
             Assert.True(scan.WaitForExit(5000));
@@ -129,33 +131,37 @@ public sealed class AmsiListenTests
         $clients = @()
         for ($i = 0; $i -lt 15; $i++) {
           $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, ([System.IO.Pipes.PipeDirection]::InOut))
-          $c.Connect(5000)
           $clients += $c
         }
-        Write-Output 'ready'
-        $end = [DateTime]::UtcNow.AddSeconds(6)
-        while ([DateTime]::UtcNow -lt $end) {
-          try {
-            $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, ([System.IO.Pipes.PipeDirection]::InOut))
-            $c.Connect(500)
-            $clients += $c
-          } catch {}
+        # Ouvrir les connexions en parallèle : en série, les premiers délais de 200 ms
+        # peuvent les faire expirer avant que le compte soit réellement saturé en CI.
+        $connects = @($clients | ForEach-Object { $_.ConnectAsync() })
+        if (-not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$connects, 5000)) {
+          throw 'le flot n’a pas connecté toutes ses instances à temps'
         }
+        # Connect se termine à l'acceptation ; NoteAccountSaturated suit dans la boucle d'écoute.
+        Start-Sleep -Milliseconds 500
+        Write-Output 'ready'
+        Start-Sleep -Seconds 6
         """;
 
     private const string ScanScript = """
         param($name)
+        # Octets prêts avant Connect : le serveur n'accorde que 200 ms pour le premier JSON.
+        # Sous charge CI, préparer le JSON après Connect faisait parfois rater ce délai
+        # (réponse vide, pas de AMSI.RateLimit).
+        $json = '{"proto":1,"op":"scan_buffer","buffer_b64":"R2V0LURhdGU=","content_name":"amsi_content.ps1"}'
+        $bytes = [Text.Encoding]::UTF8.GetBytes($json)
         $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, ([System.IO.Pipes.PipeDirection]::InOut))
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $c.Connect(3000)
-        $json = '{"proto":1,"op":"scan_buffer","buffer_b64":"R2V0LURhdGU=","content_name":"amsi_content.ps1"}'
-        $bytes = [Text.Encoding]::UTF8.GetBytes($json)
         $c.Write($bytes, 0, $bytes.Length)
         $c.Flush()
         $buf = New-Object byte[] 8192
         $n = $c.Read($buf, 0, $buf.Length)
         $sw.Stop()
         Write-Output ('ms=' + $sw.ElapsedMilliseconds)
+        Write-Output ('n=' + $n)
         if ($n -gt 0) { Write-Output ([Text.Encoding]::UTF8.GetString($buf, 0, $n)) }
         """;
 }

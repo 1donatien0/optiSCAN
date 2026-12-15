@@ -131,16 +131,28 @@ public sealed class AmsiAdmissionTests
         Assert.Equal(AmsiAdmission.Admitted, admission.TryAcquire(AccountA, holder, TimeSpan.Zero, out var reserved));
         Assert.Equal(AmsiAdmission.Admitted, admission.TryAcquire(AccountA, holder, TimeSpan.Zero, out var shared));
         IDisposable? taken = null;
+        using var entered = new ManualResetEventSlim();
+        admission.BeforeSlotWait = () => entered.Set();
         var waiting = Task.Run(() =>
+            admission.TryAcquire(AccountA, new AmsiClientProcess(2, 1), TimeSpan.FromSeconds(5), out taken));
+        var released = false;
+        try
         {
-            var result = admission.TryAcquire(AccountA, new AmsiClientProcess(2, 1), TimeSpan.FromMilliseconds(400), out taken);
-            return result;
-        });
-        await Task.Delay(50);
-        shared!.Dispose();
-        Assert.Equal(AmsiAdmission.Admitted, await waiting);
-        taken?.Dispose();
-        reserved!.Dispose();
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            shared!.Dispose();
+            released = true;
+            Assert.Equal(AmsiAdmission.Admitted, await waiting);
+        }
+        finally
+        {
+            admission.BeforeSlotWait = null;
+            if (!released)
+                shared?.Dispose();
+            if (!waiting.IsCompleted)
+                await waiting.WaitAsync(TimeSpan.FromSeconds(6));
+            taken?.Dispose();
+            reserved!.Dispose();
+        }
     }
 
     private static List<IDisposable> HoldEverySlot(AmsiScanAdmission admission, string account)

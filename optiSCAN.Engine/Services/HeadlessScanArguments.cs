@@ -153,14 +153,19 @@ namespace optiSCAN.Services
             return false;
         }
 
-        public static bool TryParseClamdStub(IReadOnlyList<string> args, out int port)
+        public static bool TryParseClamdStub(IReadOnlyList<string> args, out int port, out string? readyFile)
         {
             port = 0;
+            readyFile = null;
             for (var i = 0; i < args.Count; i++)
             {
                 if (!string.Equals(args[i], ClamdStub, StringComparison.OrdinalIgnoreCase))
                     continue;
-                return i + 1 < args.Count && int.TryParse(args[i + 1], out port) && port is > 0 and < 65536;
+                if (i + 1 >= args.Count || !int.TryParse(args[i + 1], out port) || port is <= 0 or >= 65536)
+                    return false;
+                if (i + 2 < args.Count)
+                    readyFile = args[i + 2];
+                return true;
             }
             return false;
         }
