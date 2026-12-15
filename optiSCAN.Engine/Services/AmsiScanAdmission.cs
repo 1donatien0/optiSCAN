@@ -37,6 +37,14 @@ internal sealed class AmsiScanAdmission
     internal static readonly TimeSpan SlotWait = TimeSpan.FromMilliseconds(400);
     internal const string RateLimitThreatName = "AMSI.RateLimit";
 
+#if OPTISCAN_TEST_HOOKS
+    /// <summary>
+    /// Appelé sous le verrou, juste avant l'attente d'une place. Le rappel ne doit pas
+    /// reprendre ce verrou. Les tests le remettent à null.
+    /// </summary>
+    internal Action? BeforeSlotWait { get; set; }
+#endif
+
     private readonly int _sharedPerAccount;
     private readonly int _reservedProcesses;
     private readonly int _perMinute;
@@ -91,6 +99,11 @@ internal sealed class AmsiScanAdmission
                 var left = deadline - Environment.TickCount64;
                 if (left <= 0)
                     return take;
+#if OPTISCAN_TEST_HOOKS
+                var beforeWait = BeforeSlotWait;
+                BeforeSlotWait = null;
+                beforeWait?.Invoke();
+#endif
                 Monitor.Wait(_gate, (int)Math.Min(left, int.MaxValue));
             }
         }
