@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using optiSCAN.Models;
 using optiSCAN.Services;
 
 namespace optiSCAN.Tests;
@@ -13,7 +14,7 @@ public sealed class AmsiAdmissionTests
     public void A_fifth_connection_is_not_rejected_busy()
     {
         var server = new ProtectionPipeServer(
-            new ScanOrchestrator((ClamAvEngine?)null, (YaraEngine?)null),
+            new ScanOrchestrator(new CleanClam(), new CleanYara()),
             "optiSCAN_AmsiSlots_" + Guid.NewGuid().ToString("N"));
         for (var i = 0; i < 4; i++)
             Assert.True(server.TryReserveClientSlot(AccountA));
@@ -163,5 +164,25 @@ public sealed class AmsiAdmissionTests
     {
         foreach (var lease in held)
             lease.Dispose();
+    }
+
+    private sealed class CleanClam : IClamAvOrchestratorBackend
+    {
+        public bool IsClamAvInstalled() => true;
+        public Task<ScanResult> ScanFileAsync(string filePath, IProgress<ScanProgress>? progress = null, CancellationToken ct = default) =>
+            Task.FromResult(new ScanResult { Type = ScanType.File, TargetPath = filePath, Status = ScanStatus.Completed, FilesScanned = 1 });
+        public Task<ScanResult> ScanFolderAsync(string folderPath, IProgress<ScanProgress>? progress = null, CancellationToken ct = default) =>
+            Task.FromResult(new ScanResult { Type = ScanType.Folder, TargetPath = folderPath, Status = ScanStatus.Completed });
+        public Task<ScanResult> ScanFileListAsync(IReadOnlyList<string> files, string targetPath, IProgress<ScanProgress>? progress = null, CancellationToken ct = default) =>
+            Task.FromResult(new ScanResult { Type = ScanType.Folder, TargetPath = targetPath, Status = ScanStatus.Completed });
+    }
+
+    private sealed class CleanYara : IYaraOrchestratorBackend
+    {
+        public bool IsAvailable => true;
+        public int RulesCount => 1;
+        public Task<List<YaraMatch>> ScanFileAsync(string filePath, CancellationToken ct = default) => Task.FromResult(new List<YaraMatch>());
+        public Task<List<YaraMatch>> ScanFolderAsync(string folderPath, IProgress<string>? progress = null, CancellationToken ct = default) => Task.FromResult(new List<YaraMatch>());
+        public Task<List<YaraMatch>> ScanFilesAsync(IReadOnlyList<string> files, IProgress<string>? progress = null, CancellationToken ct = default) => Task.FromResult(new List<YaraMatch>());
     }
 }

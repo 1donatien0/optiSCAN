@@ -135,7 +135,7 @@ namespace optiSCAN.Services
                     }
                     catch (Exception ex) when (!ex.IsFatal())
                     {
-                        AppLogger.Debug("ProcessStartMonitor", "Stop watcher", ex);
+                        AppLogger.Debug("ProcessStartMonitor", "Stop watcher : " + ex.Message);
                     }
                     _watcher = null;
                 }
@@ -441,7 +441,7 @@ namespace optiSCAN.Services
                     }
                     catch (Exception ex) when (!ex.IsFatal())
                     {
-                        AppLogger.Debug("ProcessStartMonitor", "Stop watcher", ex);
+                        AppLogger.Debug("ProcessStartMonitor", "Stop watcher : " + ex.Message);
                     }
                     _watcher = null;
                 }
