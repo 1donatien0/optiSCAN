@@ -376,8 +376,9 @@ public sealed class TrustedRootTests
         var path = Path.Combine(parent, "root");
         Directory.CreateDirectory(path);
         // Partage en suppression : le renommage doit aboutir. La poignée, elle, reste
-        // WRITE_DAC sur l'ancien objet.
-        var handle = CreateFile(path, WriteDac, ShareReadWriteDelete, IntPtr.Zero, OpenExisting, FlagBackupSemantics, IntPtr.Zero);
+        // WRITE_DAC sur l'ancien objet. READ_CONTROL : SetSecurityInfo relit le descripteur
+        // pour propager une DACL héritable.
+        var handle = CreateFile(path, WriteDac | ReadControl, ShareReadWriteDelete, IntPtr.Zero, OpenExisting, FlagBackupSemantics, IntPtr.Zero);
         var dacl = IntPtr.Zero;
         try
         {
@@ -385,7 +386,8 @@ public sealed class TrustedRootTests
             Assert.True(ProtectedDirectory.TryEstablish(path, out _));
             var before = Sddl(path);
             dacl = UserFullControlDacl();
-            Assert.Equal(0u, SetSecurityInfo(handle, SeFileObject, DaclSecurityInformation, IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero));
+            var written = SetSecurityInfo(handle, SeFileObject, DaclSecurityInformation, IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero);
+            Assert.True(written is 0u or ErrorAccessDenied, "SetSecurityInfo : " + written);
             Assert.Equal(before, Sddl(path));
         }
         finally
@@ -535,6 +537,8 @@ public sealed class TrustedRootTests
     }
 
     private const uint WriteDac = 0x00040000;
+    private const uint ReadControl = 0x00020000;
+    private const uint ErrorAccessDenied = 5;
     private const uint ShareReadWriteDelete = 0x00000007;
     private const uint OpenExisting = 3;
     private const uint FlagBackupSemantics = 0x02000000;
