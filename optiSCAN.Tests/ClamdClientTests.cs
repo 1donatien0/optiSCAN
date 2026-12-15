@@ -130,7 +130,9 @@ public sealed class ClamdClientTests
         var previous = Environment.GetEnvironmentVariable("OPTISCAN_CLAMD_STUB");
         Environment.SetEnvironmentVariable("OPTISCAN_CLAMD_STUB", "1");
         using var stop = new CancellationTokenSource();
-        var controlFile = Path.Combine(work, "relay-handles.txt");
+        var testId = Guid.NewGuid().ToString("N");
+        var controlFile = Path.Combine(work, "relay-handles-" + testId + ".txt");
+        var stubReadyFile = Path.Combine(work, "clamd-stub-" + testId + ".ready");
         using var channel = ClamdRelayChannel.Create(sid!, controlFile);
         Assert.NotNull(channel);
         Process? stub = null;
@@ -138,7 +140,12 @@ public sealed class ClamdClientTests
         Task? serve = null;
         try
         {
-            stub = ClamdIsolation.Start(exe!, "--clamd-stub " + port.ToString(), work, network: true, writableDirectories: new[] { work });
+            stub = ClamdIsolation.Start(
+                exe!,
+                "--clamd-stub " + port.ToString() + " \"" + stubReadyFile + "\"",
+                work,
+                network: true,
+                writableDirectories: new[] { work });
             broker = ClamdIsolation.Start(
                 exe!,
                 "--clamd-relay \"" + controlFile + "\"",
@@ -147,10 +154,17 @@ public sealed class ClamdClientTests
                 writableDirectories: new[] { work });
             Assert.NotNull(stub);
             Assert.NotNull(broker);
+
+            var stubReadyBy = DateTime.UtcNow.AddSeconds(5);
+            while (!File.Exists(stubReadyFile) && !stub!.HasExited && DateTime.UtcNow < stubReadyBy)
+                await Task.Delay(25);
+            Assert.True(File.Exists(stubReadyFile), "le stub clamd n'a pas confirmé qu'il écoutait sur la boucle locale");
+
             Assert.True(channel!.TryStartDialer(exe!, work, port));
             serve = ClamdBroker.ServeAsync(pipe, sid!, () => channel.OpenData(broker!), stop.Token);
 
             var relayed = false;
+            string? lastPingError = null;
             for (var i = 0; i < 4 && !relayed; i++)
             {
                 if (stub!.HasExited || broker!.HasExited || serve!.IsCompleted)
@@ -161,15 +175,22 @@ public sealed class ClamdClientTests
                     using var pingWait = new CancellationTokenSource(TimeSpan.FromSeconds(4));
                     relayed = await client.PingAsync(pingWait.Token);
                 }
-                catch
+                catch (Exception ex)
                 {
+                    lastPingError = ex.ToString();
                     relayed = false;
                 }
                 if (!relayed)
                     await Task.Delay(300);
             }
 
-            Assert.True(relayed);
+            Assert.True(
+                relayed,
+                "le ping Clamd n'a pas abouti ; "
+                + "stubExit=" + (stub!.HasExited ? stub.ExitCode.ToString() : "actif")
+                + ", brokerExit=" + (broker!.HasExited ? broker.ExitCode.ToString() : "actif")
+                + ", serveCompleted=" + serve!.IsCompleted
+                + ", dernier ping=" + (lastPingError ?? "aucune exception"));
             // Les sondes TCP directes dépendent des filtres loopback du poste;
             // le test vérifie le transport supporté par optiSCAN, le tube ACL.
         }
@@ -181,6 +202,7 @@ public sealed class ClamdClientTests
                 try { await serve.WaitAsync(TimeSpan.FromSeconds(3)); } catch { /* arrêt du serveur */ }
             }
             Environment.SetEnvironmentVariable("OPTISCAN_CLAMD_STUB", previous);
+            try { File.Delete(stubReadyFile); } catch (IOException) { }
             try { broker?.Kill(entireProcessTree: true); } catch { /* déjà terminé */ }
             try { stub?.Kill(entireProcessTree: true); } catch { /* déjà terminé */ }
             ClamdIsolation.Release(broker);

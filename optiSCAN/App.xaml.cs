@@ -57,9 +57,9 @@ namespace optiSCAN
 #if OPTISCAN_TEST_HOOKS
                 // Faux clamd des tests d'isolation : absent du binaire publié (dotnet publish).
                 if (string.Equals(Environment.GetEnvironmentVariable("OPTISCAN_CLAMD_STUB"), "1", StringComparison.Ordinal)
-                    && HeadlessScanArguments.TryParseClamdStub(e.Args, out var stubPort))
+                    && HeadlessScanArguments.TryParseClamdStub(e.Args, out var stubPort, out var readyFile))
                 {
-                    try { ClamdLoopbackStub.Run(stubPort); }
+                    try { ClamdLoopbackStub.Run(stubPort, readyFile); }
                     catch (Exception ignored) when (!ignored.IsFatal()) { /* processus arrêté */ }
                 }
 #endif

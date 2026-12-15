@@ -65,6 +65,9 @@ public sealed class ProtectionPipeServer : IDisposable
     /// <summary>Délai pour le premier JSON d'une connexion muette ou en surnombre.</summary>
     internal static readonly TimeSpan SilentFirstByteTimeout = TimeSpan.FromMilliseconds(200);
 
+    /// <summary>Fenêtre pendant laquelle un compte reste limité après une rafale de connexions muettes.</summary>
+    internal static readonly TimeSpan SilentSaturationCooldown = TimeSpan.FromSeconds(5);
+
     /// <summary>Nombre d'instances actuellement en attente de connexion.</summary>
     internal int ListeningNow => Volatile.Read(ref _listening);
 
@@ -377,7 +380,7 @@ public sealed class ProtectionPipeServer : IDisposable
     private void NoteAccountSaturated(string account)
     {
         lock (_silentByAccount)
-            _saturatedUntilTicks[account] = DateTime.UtcNow.Ticks + TimeSpan.TicksPerSecond;
+            _saturatedUntilTicks[account] = DateTime.UtcNow.Ticks + SilentSaturationCooldown.Ticks;
     }
 
     private bool AccountIsSaturated(string account)

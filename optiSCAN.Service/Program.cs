@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using optiSCAN;
 using optiSCAN.Service;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -20,7 +21,7 @@ if (!ProcessQueryAcl.TryAllowAuthenticatedQueryLimited(out var queryAclReason))
             "ACE PROCESS_QUERY_LIMITED_INFORMATION absente : " + queryAclReason,
             System.Diagnostics.EventLogEntryType.Warning);
     }
-    catch (Exception)
+    catch (Exception ex) when (!ex.IsFatal())
     {
         // Source absente au premier démarrage : le service continue sans journaliser ici.
     }

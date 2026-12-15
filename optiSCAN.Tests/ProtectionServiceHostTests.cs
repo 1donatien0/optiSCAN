@@ -11,7 +11,9 @@ public sealed class ProtectionServiceHostTests
     public async Task Start_is_idempotent_and_StopAsync_shuts_down_dependencies()
     {
         var deps = new FakeProtectionHostDependencies();
-        var host = new ProtectionServiceHost(deps);
+        // Ce test porte sur l'idempotence du cycle de vie. Ne pas démarrer le pipe
+        // global ni modifier les intégrations Windows sur le poste qui exécute les tests.
+        var host = new ProtectionServiceHost(deps, onShutdownRequested: null, enablePlatformIntegration: false);
 
         host.Start();
         host.Start();

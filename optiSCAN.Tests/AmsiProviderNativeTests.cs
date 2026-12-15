@@ -138,22 +138,9 @@ public sealed class AmsiProviderNativeTests
         Assert.Equal(AmsiResultNotDetected, empty);
         provider.CloseSession(1);
 
-        // Service arrêté : un tube présent mais occupé reste « non détecté », et vite.
-        // Le cas « service en cours + ERROR_PIPE_BUSY » bloque ; il est décidé par l'export,
-        // le gestionnaire de services ne se laisse pas simuler.
-        var busy = HoldBusyProtectionPipe();
-        try
-        {
-            var again = Stopwatch.StartNew();
-            Assert.Equal(0, provider.Scan(new BufferStream(Encoding.UTF8.GetBytes("Write-Output 'bonjour'"), "PowerShell"), out var held));
-            again.Stop();
-            Assert.Equal(AmsiResultNotDetected, held);
-            Assert.True(again.Elapsed < TimeSpan.FromSeconds(2), "service arrêté : pas de réessai de 3 s (" + again.Elapsed + ")");
-        }
-        finally
-        {
-            busy?.Dispose();
-        }
+        // Le test ne réserve pas le tube global : un service réellement installé peut
+        // l'utiliser. Les comportements « tube occupé » sont vérifiés avec des noms de
+        // tubes isolés dans Busy_pipe_blocks_only_until_the_call_deadline.
 
         var classify = RequireExport<ClassifyPipeBusyFn>(module, "OptiscanClassifyPipeBusy");
 
@@ -362,9 +349,6 @@ public sealed class AmsiProviderNativeTests
 
     // WaitNamedPipeW et CreateFileW exigent le chemin complet du tube.
     private static string PipePath(string pipeName) => @"\\.\pipe\" + pipeName;
-
-    /// <summary>Une instance de tube, déjà prise : WaitNamedPipe voit un tube occupé.</summary>
-    private static IDisposable? HoldBusyProtectionPipe() => HoldNamedPipe("optiSCAN_Protection");
 
     private static IDisposable? HoldNamedPipe(string pipeName)
     {

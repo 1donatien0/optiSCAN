@@ -9,6 +9,7 @@ public sealed class ProtectionServiceHost : IDisposable
 {
     private readonly IProtectionServiceHostDependencies _container;
     private readonly Action? _onShutdownRequested;
+    private readonly bool _enablePlatformIntegration;
     private ProtectionPipeServer? _pipeServer;
     private ServiceHostThreatHandler? _threatHandler;
     private System.Threading.Timer? _retentionTimer;
@@ -26,9 +27,18 @@ public sealed class ProtectionServiceHost : IDisposable
     /// arrête alors l'hôte proprement (<see cref="StopAsync"/>) puis quitte le processus.
     /// </param>
     public ProtectionServiceHost(IProtectionServiceHostDependencies container, Action? onShutdownRequested = null)
+        : this(container, onShutdownRequested, enablePlatformIntegration: true)
+    {
+    }
+
+    internal ProtectionServiceHost(
+        IProtectionServiceHostDependencies container,
+        Action? onShutdownRequested,
+        bool enablePlatformIntegration)
     {
         _container = container;
         _onShutdownRequested = onShutdownRequested;
+        _enablePlatformIntegration = enablePlatformIntegration;
     }
 
     public void Start()
@@ -44,8 +54,9 @@ public sealed class ProtectionServiceHost : IDisposable
         _container.RemovableDriveScan.ThreatDetected += _threatHandler.OnThreatDetected;
 
         // Copies d'analyse laissées par un arrêt brutal : supprimées avant toute nouvelle copie.
-        ScanStaging.PurgeStale();
-        if (OptiScanProgramData.StorageUntrusted)
+        if (_enablePlatformIntegration)
+            ScanStaging.PurgeStale();
+        if (_enablePlatformIntegration && OptiScanProgramData.StorageUntrusted)
         {
             // Le tube doit quand même répondre : l'interface en intégrité moyenne ne voit
             // l'échec que par storage_untrusted. Pas de politique ni de temps réel, le
@@ -62,15 +73,21 @@ public sealed class ProtectionServiceHost : IDisposable
         }
 
         _container.ApplyHostPreferences();
-        SystemTweaksService.RemoveDefenderHistoryTask();
-        DefenderLegacyCleanup.TryRunOnceInBackground();
+        if (_enablePlatformIntegration)
+        {
+            SystemTweaksService.RemoveDefenderHistoryTask();
+            DefenderLegacyCleanup.TryRunOnceInBackground();
+        }
 
-        StartPipe();
+        if (_enablePlatformIntegration)
+            StartPipe();
         // Le service n'a personne à qui l'afficher : il journalise, les sessions le relèvent.
         _container.RealTimeProtection.HealthChanged += OnRealTimeHealth;
-        EnsurePipeListening();
+        if (_enablePlatformIntegration)
+            EnsurePipeListening();
 
-        _retentionTimer = new System.Threading.Timer(_ => ApplyQuarantineRetention(), null, RetentionFirstRun, RetentionPeriod);
+        if (_enablePlatformIntegration)
+            _retentionTimer = new System.Threading.Timer(_ => ApplyQuarantineRetention(), null, RetentionFirstRun, RetentionPeriod);
 
         _started = true;
         AppLogger.Info("ProtectionServiceHost", "Hôte de protection système démarré");
@@ -163,10 +180,13 @@ public sealed class ProtectionServiceHost : IDisposable
             _container.RemovableDriveScan.ThreatDetected -= _threatHandler.OnThreatDetected;
         }
 
-        MinifilterUserBridge.Stop();
-        PlatformRegistration.TryUnregisterAmsiProvider();
-        if (_pipeServer != null)
-            await _pipeServer.StopAsync().ConfigureAwait(false);
+        if (_enablePlatformIntegration)
+        {
+            MinifilterUserBridge.Stop();
+            PlatformRegistration.TryUnregisterAmsiProvider();
+            if (_pipeServer != null)
+                await _pipeServer.StopAsync().ConfigureAwait(false);
+        }
 
         _container.Shutdown();
         _threatHandler = null;
