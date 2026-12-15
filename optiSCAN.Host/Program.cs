@@ -79,6 +79,10 @@ internal static class Program
             return 3;
         }
 
+        // Clients AMSI/IPC non élevés : OpenProcess(QUERY_LIMITED) sur cet hôte SYSTEM.
+        if (!ProcessQueryAcl.TryAllowAuthenticatedQueryLimited(out var queryAclReason))
+            AppLogger.Warn("Host", "ACE PROCESS_QUERY_LIMITED_INFORMATION absente : " + queryAclReason);
+
         if (!optiSCAN.Platform.InstallLocationTrust.IsCurrentInstallTrusted(out var installReason))
         {
             AppLogger.Warn("Host", "Hôte de service refusé : dossier d'installation modifiable par un utilisateur (" + installReason + ")");
