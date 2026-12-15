@@ -163,6 +163,8 @@ public sealed class QuarantineManagerSecurityTests
         AssertQuarantinedWhen(dir =>
         {
             var security = ClosedParent(dir, suppressOwner: false);
+            // Un jeton élevé crée le dossier au nom des Administrateurs.
+            security.SetOwner(WindowsIdentity.GetCurrent().User!);
             new DirectoryInfo(dir).SetAccessControl(security);
         });
     }
