@@ -88,6 +88,52 @@ public sealed class ScanProgressRelayTests
         Assert.Equal(5000, reported[^1]);
     }
 
+    [Fact]
+    public void ToParent_returns_null_when_parent_is_null()
+    {
+        Assert.Null(new ScanProgressRelay().ToParent(null));
+    }
+
+    [Fact]
+    public void Normalize_keeps_threat_high_water_and_FilesScannedHigh()
+    {
+        var relay = new ScanProgressRelay();
+        var first = relay.Normalize(new ScanProgress
+        {
+            ClamFilesScanned = 10,
+            ThreatsFound = 2,
+            Phase = ScanPhase.ThreatFound,
+            Message = "2 fichiers",
+        });
+        Assert.Equal(2, first.ThreatsFound);
+        Assert.Equal(10, relay.FilesScannedHigh);
+
+        var second = relay.Normalize(new ScanProgress
+        {
+            ClamFilesScanned = 20,
+            ThreatsFound = 1,
+            Phase = ScanPhase.Scanning,
+        });
+        Assert.Equal(2, second.ThreatsFound);
+        Assert.Equal(20, second.FilesScanned);
+        Assert.Equal(20, relay.FilesScannedHigh);
+    }
+
+    [Fact]
+    public void Normalize_completed_prefers_explicit_FilesScanned_when_higher()
+    {
+        var relay = new ScanProgressRelay();
+        relay.Normalize(new ScanProgress { ClamFilesScanned = 100, Phase = ScanPhase.Scanning });
+        var done = relay.Normalize(new ScanProgress
+        {
+            Phase = ScanPhase.Completed,
+            FilesScanned = 250,
+            ClamFilesScanned = 100,
+        });
+        Assert.Equal(250, done.FilesScanned);
+        Assert.Equal(250, done.TotalFiles);
+    }
+
     private sealed class CollectProgress(List<int> sink) : IProgress<ScanProgress>
     {
         public void Report(ScanProgress value) => sink.Add(value.FilesScanned);
