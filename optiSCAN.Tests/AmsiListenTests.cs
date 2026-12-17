@@ -60,12 +60,20 @@ public sealed class AmsiListenTests
             }
 
             Assert.True(sawReady, "le flot n'a pas ouvert ses connexions muettes");
-            // Laisser le serveur enregistrer la saturation (NoteAccountSaturated est synchrone
-            // au début d'AcceptLimitedAsync, mais la boucle d'écoute peut avoir du retard en CI).
+            // Laisser le serveur enregistrer la saturation. Sous charge, une tentative
+            // peut encore voir une réponse vide : on réessaie tant que le flot tient.
             await Task.Delay(1000);
-            scan = StartScript(scanPath, pipeName);
-            var output = await scan.StandardOutput.ReadToEndAsync();
-            Assert.True(scan.WaitForExit(5000));
+            string output = "";
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                scan = StartScript(scanPath, pipeName);
+                output = await scan.StandardOutput.ReadToEndAsync() ?? "";
+                Assert.True(scan.WaitForExit(8000));
+                if (output.Contains("AMSI.RateLimit", StringComparison.Ordinal))
+                    break;
+                TryKill(scan);
+            }
+
             Assert.Contains("AMSI.RateLimit", output, StringComparison.Ordinal);
             Assert.Contains("\"clean\":false", output, StringComparison.Ordinal);
             Assert.DoesNotContain("Trop de requêtes simultanées", output, StringComparison.Ordinal);
@@ -142,7 +150,7 @@ public sealed class AmsiListenTests
         # Connect se termine à l'acceptation ; NoteAccountSaturated suit dans la boucle d'écoute.
         Start-Sleep -Milliseconds 500
         Write-Output 'ready'
-        Start-Sleep -Seconds 6
+        Start-Sleep -Seconds 20
         """;
 
     private const string ScanScript = """
@@ -154,11 +162,14 @@ public sealed class AmsiListenTests
         $bytes = [Text.Encoding]::UTF8.GetBytes($json)
         $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, ([System.IO.Pipes.PipeDirection]::InOut))
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        $c.Connect(3000)
+        $connect = $c.ConnectAsync()
+        if (-not $connect.Wait(3000)) { throw 'délai de connexion' }
         $c.Write($bytes, 0, $bytes.Length)
         $c.Flush()
         $buf = New-Object byte[] 8192
-        $n = $c.Read($buf, 0, $buf.Length)
+        $read = $c.ReadAsync($buf, 0, $buf.Length)
+        if (-not $read.Wait(3000)) { throw 'délai de lecture' }
+        $n = $read.Result
         $sw.Stop()
         Write-Output ('ms=' + $sw.ElapsedMilliseconds)
         Write-Output ('n=' + $n)

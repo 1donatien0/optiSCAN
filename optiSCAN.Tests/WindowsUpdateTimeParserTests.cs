@@ -54,6 +54,33 @@ public sealed class WindowsUpdateTimeParserTests
         });
     }
 
+    [Theory]
+    [InlineData(500, 40, 0, 40)]
+    [InlineData(40, 40, 0, 40)]
+    [InlineData(12, 40, 0, 12)]
+    [InlineData(1, 40, 0, 1)]
+    public void RecentHistoryWindow_starts_at_the_newest_entry(int total, int max, int expectedStart, int expectedCount)
+    {
+        // L'historique WUA est trié du plus récent au plus ancien : lire depuis la fin donnerait
+        // les mises à jour les plus anciennes.
+        var (start, count) = optiSCAN.Services.WindowsUpdateTimeParser.RecentHistoryWindow(total, max);
+
+        Assert.Equal(expectedStart, start);
+        Assert.Equal(expectedCount, count);
+        Assert.True(start + count <= total);
+    }
+
+    [Theory]
+    [InlineData(0, 40)]
+    [InlineData(-1, 40)]
+    [InlineData(10, 0)]
+    public void RecentHistoryWindow_is_empty_without_history(int total, int max)
+    {
+        var (_, count) = optiSCAN.Services.WindowsUpdateTimeParser.RecentHistoryWindow(total, max);
+
+        Assert.Equal(0, count);
+    }
+
     private static void WithCulture(string cultureName, Action action)
     {
         var previous = CultureInfo.CurrentCulture;
