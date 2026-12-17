@@ -33,9 +33,15 @@ public sealed class ProtectionHealthTests
     }
 }
 
+[CollectionDefinition("TweakUndoStore")]
+public sealed class TweakUndoStoreCollection;
+
+[Collection("TweakUndoStore")]
 public sealed class TweakUndoTests : IDisposable
 {
     private readonly string _path = Path.Combine(Path.GetTempPath(), "optiscan_undo_" + Guid.NewGuid().ToString("N") + ".json");
+
+    private readonly IDisposable _gate = TweakUndoGate.Enter();
 
     public TweakUndoTests() => TweakUndoStore.PathOverride = _path;
 
@@ -43,6 +49,7 @@ public sealed class TweakUndoTests : IDisposable
     {
         TweakUndoStore.PathOverride = null;
         try { File.Delete(_path); } catch { }
+        _gate.Dispose();
     }
 
     [Fact]
