@@ -15,6 +15,9 @@ namespace optiSCAN.Services
     {
         public static readonly TimeSpan DefaultMaxAge = TimeSpan.FromDays(60);
 
+        /// <summary>Nombre d'entrées récentes de l'historique WUA examinées.</summary>
+        private const int MaxHistoryEntries = 40;
+
         private static readonly (RegistryHive Hive, string SubKey, string ValueName)[] RegistryCandidates =
         {
             (RegistryHive.LocalMachine,
@@ -129,11 +132,13 @@ namespace optiSCAN.Services
                 searcher = dSession.CreateUpdateSearcher();
                 dynamic dSearcher = searcher;
 
-                int count = (int)dSearcher.GetTotalHistoryCount();
+                int total = (int)dSearcher.GetTotalHistoryCount();
+                var (start, count) = WindowsUpdateTimeParser.RecentHistoryWindow(total, MaxHistoryEntries);
                 if (count <= 0)
                     return null;
 
-                int start = Math.Max(1, count - 40);
+                // L'historique WUA est trié du plus récent au plus ancien : les entrées récentes
+                // sont au début, à partir de l'index 0.
                 entries = dSearcher.QueryHistory(start, count);
                 dynamic dEntries = entries;
 
