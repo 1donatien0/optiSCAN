@@ -155,10 +155,12 @@ public sealed class ClamdClientTests
             Assert.NotNull(stub);
             Assert.NotNull(broker);
 
-            var stubReadyBy = DateTime.UtcNow.AddSeconds(5);
+            // Le lancement en AppContainer peut dépasser 5 s sur un runner CI chargé : la borne est un plafond, pas une attente fixe.
+            var stubReadyBy = DateTime.UtcNow.AddSeconds(30);
             while (!File.Exists(stubReadyFile) && !stub!.HasExited && DateTime.UtcNow < stubReadyBy)
                 await Task.Delay(25);
-            Assert.True(File.Exists(stubReadyFile), "le stub clamd n'a pas confirmé qu'il écoutait sur la boucle locale");
+            Assert.True(File.Exists(stubReadyFile), "le stub clamd n'a pas confirmé qu'il écoutait sur la boucle locale ; stubExit="
+                + (stub!.HasExited ? stub.ExitCode.ToString() : "actif"));
 
             Assert.True(channel!.TryStartDialer(exe!, work, port));
             serve = ClamdBroker.ServeAsync(pipe, sid!, () => channel.OpenData(broker!), stop.Token);
