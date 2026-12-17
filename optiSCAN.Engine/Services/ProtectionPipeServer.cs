@@ -224,10 +224,9 @@ public sealed class ProtectionPipeServer : IDisposable
 
                 // Le plafond se traite après l'acceptation. On ne l'attend pas ici :
                 // les autres instances restent en écoute, et celle qui vient d'être prise est remplacée.
-                var account = NamedPipeClientAccess.GetClientAccount(connected);
-                handlers.Add(account is NamedPipeClientAccess.SelfAccount or NamedPipeClientAccess.SystemAccount
-                    ? HandleAndDisposeAsync(connected, account, ct)
-                    : AcceptLimitedAsync(connected, account, ct));
+                // Le compte est lu dans la tâche : OpenProcess et WindowsIdentity ne doivent pas
+                // retenir cette boucle. Sous charge, le scan arrivait après la fin du quota.
+                handlers.Add(AcceptClientAsync(connected, ct));
                 if (handlers.Count > 128)
                     handlers.RemoveAll(t => t.IsCompleted);
             }
@@ -239,6 +238,15 @@ public sealed class ProtectionPipeServer : IDisposable
             try { await Task.WhenAll(handlers).ConfigureAwait(false); }
             catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Debug("ProtectionPipeServer", $"Fin d'écoute : {ex.Message}"); }
         }
+    }
+
+    private async Task AcceptClientAsync(NamedPipeServerStream pipe, CancellationToken ct)
+    {
+        var account = await Task.Run(() => NamedPipeClientAccess.GetClientAccount(pipe), ct).ConfigureAwait(false);
+        if (account is NamedPipeClientAccess.SelfAccount or NamedPipeClientAccess.SystemAccount)
+            await HandleAndDisposeAsync(pipe, account, ct).ConfigureAwait(false);
+        else
+            await AcceptLimitedAsync(pipe, account, ct).ConfigureAwait(false);
     }
 
     private async Task<NamedPipeServerStream> WaitForOneAsync(NamedPipeServerStream pipe, CancellationToken ct)
@@ -295,7 +303,14 @@ public sealed class ProtectionPipeServer : IDisposable
             }
 
             if (string.IsNullOrEmpty(text))
+            {
+                // Le JSON n'est pas arrivé dans les 200 ms. Si le compte est déjà saturé,
+                // répondre quand même : fermer sans octet faisait échouer le scan lent
+                // (n=0, pas de AMSI.RateLimit) sur un runner chargé.
+                if (overflow || AccountIsSaturated(account))
+                    await WriteResponseAsync(pipe, NoteAmsiRateLimit(), ct, TimeSpan.FromSeconds(1)).ConfigureAwait(false);
                 return;
+            }
 
             var request = JsonSerializer.Deserialize<ProtectionPipeRequest>(text, JsonOptions);
             var scan = request?.Operation == ProtectionPipeOperations.ScanBuffer;
