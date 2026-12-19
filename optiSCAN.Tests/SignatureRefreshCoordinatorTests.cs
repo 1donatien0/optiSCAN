@@ -4,6 +4,7 @@ using optiSCAN.Services;
 
 namespace optiSCAN.Tests;
 
+[Collection(nameof(FreshclamUpdaterTests))]
 public sealed class SignatureRefreshCoordinatorTests
 {
     [Fact]

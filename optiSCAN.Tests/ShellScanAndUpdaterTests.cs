@@ -80,6 +80,7 @@ public sealed class ShellScanRequestTests
     }
 }
 
+[Collection(nameof(FreshclamUpdaterTests))]
 public sealed class FreshclamUpdaterTests : IDisposable
 {
     private readonly string _root;
@@ -109,12 +110,9 @@ public sealed class FreshclamUpdaterTests : IDisposable
     [Fact]
     public void GetLastSignatureUpdateTime_uses_local_cvd_timestamp()
     {
-        var db = Path.Combine(_root, "database");
-        Directory.CreateDirectory(db);
-        var cvd = Path.Combine(db, "daily.cvd");
-        File.WriteAllText(cvd, "stub");
+        using var isolation = new FreshclamDatabaseIsolation(_root);
         var stamp = new DateTime(2025, 12, 1, 8, 30, 0, DateTimeKind.Utc);
-        File.SetLastWriteTimeUtc(cvd, stamp);
+        isolation.PrepareTimestampedStub(stamp);
 
         var updater = new FreshclamUpdater(_root);
         var t = updater.GetLastSignatureUpdateTime();
@@ -216,6 +214,7 @@ public sealed class YaraForgeUpdaterTests : IDisposable
     }
 }
 
+[Collection(nameof(FreshclamUpdaterTests))]
 public sealed class FreshclamUpdateGateTests
 {
     [Fact]

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Security.AccessControl;
+using System.Security.Principal;
 using optiSCAN.Models;
 using optiSCAN.Platform;
 using optiSCAN.Services;
 
 namespace optiSCAN.Tests;
 
+[Collection(nameof(FreshclamUpdaterTests))]
 public sealed class StorageFreshclamCoverageTests : IDisposable
 {
     private readonly string _root;
@@ -27,6 +30,9 @@ public sealed class StorageFreshclamCoverageTests : IDisposable
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, "note.txt");
         File.WriteAllText(file, "x");
+        // Un jeton élevé crée le dossier au nom des Administrateurs.
+        AssignCurrentUserOwner(dir, isDirectory: true);
+        AssignCurrentUserOwner(file, isDirectory: false);
 
         Assert.False(OptiScanProgramData.IsTrustedOwner(dir));
         Assert.False(OptiScanProgramData.IsTrustedOwner(Path.Combine(_root, "missing")));
@@ -52,14 +58,21 @@ public sealed class StorageFreshclamCoverageTests : IDisposable
     [Fact]
     public async Task Freshclam_reads_a_local_database_header_and_ignores_a_missing_cert()
     {
-        var db = Path.Combine(_root, "database");
-        Directory.CreateDirectory(db);
-        File.WriteAllText(Path.Combine(db, "daily.cvd"), "ClamAV-VDB:01 Jan 2026 00:00 +0000:27777:1:90:abcdef:sig:builder:1");
+        using var isolation = new FreshclamDatabaseIsolation(_root);
+        if (isolation.OwnsExclusiveDatabase)
+        {
+            File.WriteAllText(
+                Path.Combine(isolation.DatabaseDir, "daily.cvd"),
+                "ClamAV-VDB:build:27777:1:90:abcdef:sig:builder:1");
+        }
 
         var updater = new FreshclamUpdater(_root);
         Assert.False(updater.IsUpdating);
         Assert.False(string.IsNullOrWhiteSpace(updater.DatabaseVersion));
-        Assert.False(string.IsNullOrWhiteSpace(await updater.GetLocalDatabaseVersionAsync()));
+        var version = await updater.GetLocalDatabaseVersionAsync();
+        Assert.False(string.IsNullOrWhiteSpace(version));
+        if (isolation.OwnsExclusiveDatabase)
+            Assert.Equal("27777", version);
         _ = updater.GetLastSignatureChangeDisplay();
 
         updater.CancelUpdate();
@@ -142,5 +155,24 @@ public sealed class StorageFreshclamCoverageTests : IDisposable
     {
         public Task<ThreatReputationService.ReputationResult> LookupFileAsync(string filePath, CancellationToken ct = default) =>
             Task.FromResult(new ThreatReputationService.ReputationResult());
+    }
+
+    private static void AssignCurrentUserOwner(string path, bool isDirectory)
+    {
+        var user = WindowsIdentity.GetCurrent().User
+            ?? throw new InvalidOperationException("SID utilisateur introuvable.");
+        if (isDirectory)
+        {
+            var info = new DirectoryInfo(path);
+            var security = info.GetAccessControl();
+            security.SetOwner(user);
+            info.SetAccessControl(security);
+            return;
+        }
+
+        var file = new FileInfo(path);
+        var fileSecurity = file.GetAccessControl();
+        fileSecurity.SetOwner(user);
+        file.SetAccessControl(fileSecurity);
     }
 }
