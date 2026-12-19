@@ -272,7 +272,7 @@ namespace optiSCAN.Services
             remove => _uiEventBus.ScheduledScanRequested -= value;
         }
 
-        public bool RequestScheduledScan(Models.ScanType scanType) =>
+        public ScheduledScanOutcome RequestScheduledScan(Models.ScanType scanType) =>
             _uiEventBus.RequestScheduledScan(scanType);
 
         /// <summary>Préférences de l'hôte lancé par le service Windows, sans se relancer lui-même.</summary>

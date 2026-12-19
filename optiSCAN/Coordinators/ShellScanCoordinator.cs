@@ -51,7 +51,7 @@ public sealed class ShellScanCoordinator
         }, DispatcherPriority.Normal);
     }
 
-    private void OnScheduledScanRequested(int requestedType)
+    private void OnScheduledScanRequested(long requestedType)
     {
         var scanType = ScheduledScanPolicy.ResolveRequestedScanType(requestedType);
         if (scanType == null)

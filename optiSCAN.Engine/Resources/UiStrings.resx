@@ -667,8 +667,10 @@ Les supprimer ? Les fichiers ne sont pas effacés, seul le partage est retiré. 
   <data name="Opt_SchedTaskFailed" xml:space="preserve"><value>Impossible de créer la tâche planifiée Windows (schtasks). Vérifiez les droits ou l'orthographe du nom d'utilisateur.</value></data>
   <data name="Opt_SchedTaskTitle" xml:space="preserve"><value>optiSCAN — Planification</value></data>
   <data name="Opt_SchedEnableFirst" xml:space="preserve"><value>Activez d'abord l'analyse planifiée.</value></data>
-  <data name="Opt_SchedRunFailed" xml:space="preserve"><value>Impossible de lancer la tâche maintenant (schtasks /Run).</value></data>
-  <data name="Opt_SchedRunOk" xml:space="preserve"><value>La tâche « optiSCAN_DailyScan » a été déclenchée. L'analyse s'exécute en arrière-plan (--fullscan --quiet).</value></data>
+  <data name="Opt_SchedRunFailed" xml:space="preserve"><value>Impossible de lancer l'analyse planifiée maintenant : la fenêtre principale d'optiSCAN ne répond pas.</value></data>
+  <data name="Opt_SchedRunOk" xml:space="preserve"><value>L'analyse complète planifiée a démarré en arrière-plan dans optiSCAN.</value></data>
+  <data name="Opt_SchedRunAlreadyRunning" xml:space="preserve"><value>Une analyse complète est déjà en cours : elle tient lieu d'analyse planifiée.</value></data>
+  <data name="Opt_SchedRunDeferred" xml:space="preserve"><value>Analyse planifiée reportée (une autre analyse est en cours, ou le mode jeu / plein écran est actif). optiSCAN réessaiera toutes les 10 minutes, pendant 6 heures au plus.</value></data>
   <data name="Opt_SchedNone" xml:space="preserve"><value>Aucune tâche planifiée.</value></data>
   <data name="Opt_SchedNextRun" xml:space="preserve"><value>Prochaine exécution : {0}</value></data>
   <data name="Opt_SchedActiveUnknown" xml:space="preserve"><value>Tâche active — prochaine exécution non lue (schtasks).</value></data>

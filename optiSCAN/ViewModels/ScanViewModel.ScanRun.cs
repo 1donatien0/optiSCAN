@@ -18,6 +18,7 @@ namespace optiSCAN.ViewModels
             if (IsScanning) return;
 
             IsScanning = true;
+            _activeScanType = type;
             IsIndeterminate = true;
             ProgressValue = 0;
             FilesScanned = 0;
@@ -146,6 +147,7 @@ namespace optiSCAN.ViewModels
             {
                 FlushPendingProgressToUiImmediate(_scanEpoch);
                 Interlocked.Increment(ref _scanEpoch);
+                _activeScanType = null;
                 IsScanning = false;
                 IsIndeterminate = false;
                 ProgressValue = 0;

@@ -39,6 +39,6 @@ public interface IUiEventBus
 
     event EventHandler<ScheduledScanRequestedEventArgs>? ScheduledScanRequested;
 
-    /// <summary>Demande un scan planifié dans l'interface ouverte ; vrai si le scan a démarré.</summary>
-    bool RequestScheduledScan(ScanType scanType);
+    /// <summary>Demande un scan planifié à l'interface ouverte et rend ce qu'il est devenu.</summary>
+    ScheduledScanOutcome RequestScheduledScan(ScanType scanType);
 }

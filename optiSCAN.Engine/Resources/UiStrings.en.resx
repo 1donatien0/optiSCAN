@@ -667,8 +667,10 @@ Remove them? Files are not deleted, only the share is removed. Other devices wil
   <data name="Opt_SchedTaskFailed" xml:space="preserve"><value>Could not create the Windows scheduled task (schtasks). Check permissions or the user account name.</value></data>
   <data name="Opt_SchedTaskTitle" xml:space="preserve"><value>optiSCAN — Scheduling</value></data>
   <data name="Opt_SchedEnableFirst" xml:space="preserve"><value>Enable scheduled scanning first.</value></data>
-  <data name="Opt_SchedRunFailed" xml:space="preserve"><value>Could not start the task now (schtasks /Run).</value></data>
-  <data name="Opt_SchedRunOk" xml:space="preserve"><value>Task « optiSCAN_DailyScan » was triggered. The scan runs in the background (--fullscan --quiet).</value></data>
+  <data name="Opt_SchedRunFailed" xml:space="preserve"><value>Could not start the scheduled scan now: the optiSCAN main window is not responding.</value></data>
+  <data name="Opt_SchedRunOk" xml:space="preserve"><value>The scheduled full scan has started in the background in optiSCAN.</value></data>
+  <data name="Opt_SchedRunAlreadyRunning" xml:space="preserve"><value>A full scan is already running; it stands in for the scheduled scan.</value></data>
+  <data name="Opt_SchedRunDeferred" xml:space="preserve"><value>Scheduled scan postponed (another scan is running, or game / full-screen mode is on). optiSCAN will retry every 10 minutes, for up to 6 hours.</value></data>
   <data name="Opt_SchedNone" xml:space="preserve"><value>No scheduled task.</value></data>
   <data name="Opt_SchedNextRun" xml:space="preserve"><value>Next run: {0}</value></data>
   <data name="Opt_SchedActiveUnknown" xml:space="preserve"><value>Task active — next run time unavailable (schtasks).</value></data>
