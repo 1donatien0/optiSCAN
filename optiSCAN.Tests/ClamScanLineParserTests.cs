@@ -96,6 +96,28 @@ public sealed class ClamScanLineParserTests
         Assert.Equal((long)(10.5 * 1024 * 1024), result.TotalBytesScanned);
     }
 
+    [Theory]
+    [InlineData("Data scanned: 2.00 MiB", 2L * 1024 * 1024)]
+    [InlineData("Data scanned: 512 KB", 512L * 1024)]
+    [InlineData("Data scanned: 1.5 GB", (long)(1.5 * 1024 * 1024 * 1024))]
+    [InlineData("Data scanned: 3", 3L * 1024 * 1024)]
+    public void ProcessLine_data_scanned_reads_the_unit(string line, long expected)
+    {
+        var result = new ScanResult();
+        ClamScanLineParser.ProcessLine(line, result, null);
+
+        Assert.Equal(expected, result.TotalBytesScanned);
+    }
+
+    [Fact]
+    public void ProcessLine_data_scanned_with_unknown_unit_keeps_previous_value()
+    {
+        var result = new ScanResult { TotalBytesScanned = 7 };
+        ClamScanLineParser.ProcessLine("Data scanned: 4 parsecs", result, null);
+
+        Assert.Equal(7, result.TotalBytesScanned);
+    }
+
     [Fact]
     public void ProcessLine_OK_throttles_progress_after_500_files()
     {
