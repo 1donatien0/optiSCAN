@@ -246,7 +246,7 @@ namespace optiSCAN.Views
                 : LocalizationService.GetString("Opt_SchedActiveUnknown");
         }
 
-        private static bool IsAutoStartRegistered() => AutoStartRegistration.IsRegisteredAndRepair();
+        private static bool IsAutoStartRegistered() => AutoStartRegistration.IsRegistered();
 
         private void CheckOption_Changed(object sender, RoutedEventArgs e)
         {
@@ -265,7 +265,14 @@ namespace optiSCAN.Views
                     break;
 
                 case "AutoStart":
-                    SetAutoStart(isOn);
+                    if (!AutoStartRegistration.Set(isOn))
+                    {
+                        // État non appliqué (clé Run inaccessible, raccourci verrouillé, processus
+                        // qui n'est pas optiSCAN.exe) : la case revient à l'état réel.
+                        _suppressPreferenceEvents = true;
+                        try { cb.IsChecked = AutoStartRegistration.IsRegistered(); }
+                        finally { _suppressPreferenceEvents = false; }
+                    }
                     break;
 
                 case "AutoUpdate":
@@ -537,8 +544,6 @@ namespace optiSCAN.Views
                 if (btnScheduledRunNow != null) btnScheduledRunNow.IsEnabled = true;
             }
         }
-
-        private static void SetAutoStart(bool enable) => AutoStartRegistration.Set(enable);
 
         private void BtnAddTypedExclusion_Click(object sender, RoutedEventArgs e)
         {
