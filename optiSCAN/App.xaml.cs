@@ -191,8 +191,8 @@ namespace optiSCAN
                 // Instance élevée lancée par l'interface pour un réglage qui réduit la protection.
                 ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 base.OnStartup(e);
-                HostPolicyStore.PushFromElevatedProcess(HeadlessScanArguments.GetPushHostPolicyArgument(e.Args));
-                Shutdown();
+                var pushed = HostPolicyStore.PushFromElevatedProcess(HeadlessScanArguments.GetPushHostPolicyArgument(e.Args));
+                Shutdown(pushed ? 0 : 1);
                 return;
             }
 
