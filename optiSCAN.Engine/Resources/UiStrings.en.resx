@@ -448,6 +448,8 @@ It will never be scanned or reported again. Only accept if you are sure it is sa
   <data name="Opt_Antivirus" xml:space="preserve"><value>Antivirus</value></data>
   <data name="Opt_Rtp" xml:space="preserve"><value>Real-time file monitoring</value></data>
   <data name="Opt_RtpSub" xml:space="preserve"><value>Scans files created or changed in watched folders after they are written.</value></data>
+  <data name="Opt_PolicyElevationRefused" xml:space="preserve"><value>Change not applied: administrator approval was refused.</value></data>
+  <data name="Opt_PolicyNotApplied" xml:space="preserve"><value>Change not applied: the protection service kept the previous setting.</value></data>
   <data name="Opt_ProcessMonitor" xml:space="preserve"><value>Process launch monitoring</value></data>
   <data name="Opt_ProcessMonitorSub" xml:space="preserve"><value>Scans executables and scripts after a process starts (WMI) — complements file monitoring.</value></data>
   <data name="Opt_TamperProtection" xml:space="preserve"><value>Automatic protection restart</value></data>

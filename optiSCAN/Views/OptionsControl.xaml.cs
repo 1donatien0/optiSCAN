@@ -200,11 +200,23 @@ namespace optiSCAN.Views
                     txtScheduledNextRun.Text = LocalizationService.GetString("Opt_SchedLoading");
 
                 RefreshDefenderStatus();
+                ShowPolicyPushNotice();
             }
             finally
             {
                 _suppressPreferenceEvents = false;
             }
+        }
+
+        private void ShowPolicyPushNotice()
+        {
+            if (txtPolicyPushNotice == null)
+                return;
+            var notice = _services?.PolicyPushNotice;
+            txtPolicyPushNotice.Text = notice ?? "";
+            txtPolicyPushNotice.Visibility = string.IsNullOrEmpty(notice)
+                ? Visibility.Collapsed
+                : Visibility.Visible;
         }
 
         private async System.Threading.Tasks.Task LoadScheduledTaskStateAsync()

@@ -448,6 +448,8 @@ Il ne sera plus jamais analysé ni signalé. N'acceptez que si vous êtes certai
   <data name="Opt_Antivirus" xml:space="preserve"><value>Antivirus</value></data>
   <data name="Opt_Rtp" xml:space="preserve"><value>Surveillance temps réel des fichiers</value></data>
   <data name="Opt_RtpSub" xml:space="preserve"><value>Analyse les fichiers créés ou modifiés dans les dossiers surveillés, après l’écriture.</value></data>
+  <data name="Opt_PolicyElevationRefused" xml:space="preserve"><value>Modification non appliquée : l’accord administrateur a été refusé.</value></data>
+  <data name="Opt_PolicyNotApplied" xml:space="preserve"><value>Modification non appliquée : le service de protection a gardé le réglage précédent.</value></data>
   <data name="Opt_ProcessMonitor" xml:space="preserve"><value>Surveillance des lancements de processus</value></data>
   <data name="Opt_ProcessMonitorSub" xml:space="preserve"><value>Analyse les exécutables et scripts après le démarrage du processus (WMI) — complète la surveillance des fichiers.</value></data>
   <data name="Opt_TamperProtection" xml:space="preserve"><value>Relance automatique de la protection</value></data>
