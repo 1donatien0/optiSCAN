@@ -174,7 +174,12 @@ namespace optiSCAN.Services
                 List<string> claimed;
                 lock (_knownRoots)
                 {
-                    claimed = RemovableDriveDiscovery.FindNewRemovableRoots(_knownRoots).ToList();
+                    // Le polling retire aussi les racines absentes : un retrait WMI manqué,
+                    // ou WMI indisponible, ne doit pas laisser la lettre « connue » pour toujours.
+                    // Une racine encore présente n'est réclamée qu'une fois, sous ce verrou.
+                    claimed = RemovableDriveDiscovery.ReconcileKnownRoots(
+                        RemovableDriveDiscovery.GetReadyRemovableRoots(),
+                        _knownRoots).ToList();
                     foreach (var root in claimed)
                         _knownRoots.Add(root);
                 }
@@ -432,17 +437,53 @@ namespace optiSCAN.Services
             return list;
         }
 
-        public static IReadOnlyList<string> FindNewRemovableRoots(ISet<string> knownRoots)
+        public static IReadOnlyList<string> FindNewRemovableRoots(ISet<string> knownRoots) =>
+            ReconcileKnownRoots(GetReadyRemovableRoots(), knownRoots);
+
+        /// <summary>
+        /// Retire de <paramref name="knownRoots"/> les racines qui ne sont plus présentes,
+        /// puis renvoie celles qui viennent d'apparaître. La comparaison ignore la casse.
+        /// L'appelant réclame ensuite les racines renvoyées en les ajoutant à l'ensemble.
+        /// </summary>
+        public static IReadOnlyList<string> ReconcileKnownRoots(
+            IReadOnlyCollection<string> currentRoots,
+            ISet<string> knownRoots)
         {
-            var list = new List<string>();
-            foreach (var d in DriveInfo.GetDrives())
+            var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var root in currentRoots)
             {
-                if (!TryNormalizeRoot(d, out var root))
-                    continue;
-                if (!knownRoots.Contains(root))
-                    list.Add(root);
+                if (!string.IsNullOrWhiteSpace(root))
+                    present.Add(root);
             }
-            return list;
+
+            foreach (var known in knownRoots.ToArray())
+            {
+                if (!present.Contains(known))
+                    knownRoots.Remove(known);
+            }
+
+            var claimed = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var root in currentRoots)
+            {
+                if (string.IsNullOrWhiteSpace(root) || !seen.Add(root))
+                    continue;
+                if (!ContainsKnown(knownRoots, root))
+                    claimed.Add(root);
+            }
+            return claimed;
+        }
+
+        private static bool ContainsKnown(ISet<string> knownRoots, string root)
+        {
+            if (knownRoots.Contains(root))
+                return true;
+            foreach (var known in knownRoots)
+            {
+                if (string.Equals(known, root, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
         }
 
         public static string? NormalizeRootFromDriveName(string driveName)
