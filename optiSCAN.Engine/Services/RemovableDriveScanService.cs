@@ -175,8 +175,6 @@ namespace optiSCAN.Services
                 lock (_knownRoots)
                 {
                     claimed = RemovableDriveDiscovery.FindNewRemovableRoots(_knownRoots).ToList();
-                    foreach (var root in claimed)
-                        _knownRoots.Add(root);
                 }
 
                 foreach (var root in claimed)
@@ -432,17 +430,31 @@ namespace optiSCAN.Services
             return list;
         }
 
-        public static IReadOnlyList<string> FindNewRemovableRoots(ISet<string> knownRoots)
+        public static IReadOnlyList<string> FindNewRemovableRoots(ISet<string> knownRoots) =>
+            ReconcileKnownRoots(GetReadyRemovableRoots(), knownRoots);
+
+        public static IReadOnlyList<string> ReconcileKnownRoots(
+            IReadOnlyCollection<string> currentRoots,
+            ISet<string> knownRoots)
         {
-            var list = new List<string>();
-            foreach (var d in DriveInfo.GetDrives())
+            var present = new HashSet<string>(currentRoots, StringComparer.OrdinalIgnoreCase);
+
+            var removed = new List<string>();
+            foreach (var root in knownRoots)
             {
-                if (!TryNormalizeRoot(d, out var root))
-                    continue;
-                if (!knownRoots.Contains(root))
-                    list.Add(root);
+                if (!present.Contains(root))
+                    removed.Add(root);
             }
-            return list;
+            foreach (var root in removed)
+                knownRoots.Remove(root);
+
+            var claimed = new List<string>();
+            foreach (var root in currentRoots)
+            {
+                if (knownRoots.Add(root))
+                    claimed.Add(root);
+            }
+            return claimed;
         }
 
         public static string? NormalizeRootFromDriveName(string driveName)
