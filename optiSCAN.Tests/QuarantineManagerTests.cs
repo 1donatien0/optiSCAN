@@ -195,4 +195,82 @@ public sealed class QuarantineManagerTests
         var roundTrip = System.Text.Json.JsonSerializer.Deserialize<List<QuarantineEntry>>(v2Json)!;
         Assert.Equal(entry.SourceSessionId, roundTrip[0].SourceSessionId);
     }
+
+    [Fact]
+    public void Plaintext_is_wiped_when_the_manifest_cannot_be_saved()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_wipe_" + Guid.NewGuid().ToString("N"));
+        var qDir = Path.Combine(root, "quarantine");
+        var sample = Path.Combine(root, "sample.bin");
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.WriteAllBytes(sample, [0x11, 0x22, 0x33, 0x44]);
+            var first = Path.Combine(root, "first.bin");
+            File.WriteAllBytes(first, [1, 1, 1, 1]);
+            var qm = new QuarantineManager(qDir);
+            Assert.True(qm.Quarantine(Threat(first)));
+            using var locked = new FileStream(Path.Combine(qDir, "manifest.json"), FileMode.Open, FileAccess.Read, FileShare.None);
+            var threat = Threat(sample);
+            Assert.False(qm.Quarantine(threat));
+            Assert.NotNull(QuarantineManager.ExposedPlaintext);
+            Assert.All(QuarantineManager.ExposedPlaintext!, b => Assert.Equal(0, b));
+            Assert.True(File.Exists(sample));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Plaintext_is_wiped_when_an_exception_follows_the_read()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_wipeex_" + Guid.NewGuid().ToString("N"));
+        var sample = Path.Combine(root, "sample.bin");
+        Directory.CreateDirectory(root);
+        QuarantineManager.ThrowAfterRead = true;
+        try
+        {
+            File.WriteAllBytes(sample, [0xAB, 0xCD, 0xEF, 0x01]);
+            var qm = new QuarantineManager(Path.Combine(root, "q"));
+            Assert.False(qm.Quarantine(Threat(sample)));
+            Assert.NotNull(QuarantineManager.ExposedPlaintext);
+            Assert.All(QuarantineManager.ExposedPlaintext!, b => Assert.Equal(0, b));
+            Assert.True(File.Exists(sample));
+        }
+        finally
+        {
+            QuarantineManager.ThrowAfterRead = false;
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Plaintext_is_wiped_after_a_successful_quarantine()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_wipeok_" + Guid.NewGuid().ToString("N"));
+        var sample = Path.Combine(root, "sample.bin");
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.WriteAllBytes(sample, [9, 8, 7, 6]);
+            var qm = new QuarantineManager(Path.Combine(root, "q"));
+            Assert.True(qm.Quarantine(Threat(sample)));
+            Assert.NotNull(QuarantineManager.ExposedPlaintext);
+            Assert.All(QuarantineManager.ExposedPlaintext!, b => Assert.Equal(0, b));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private static ThreatInfo Threat(string path) => new()
+    {
+        FilePath = path,
+        VirusName = "UnitTest.Wipe",
+        FileSize = 4,
+        DetectedAt = DateTime.UtcNow,
+    };
 }
