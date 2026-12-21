@@ -363,8 +363,8 @@ public sealed class QuarantineManagerTests
             using var locked = new FileStream(Path.Combine(qDir, "manifest.json"), FileMode.Open, FileAccess.Read, FileShare.None);
             var threat = Threat(sample);
             Assert.False(qm.Quarantine(threat));
-            Assert.NotNull(QuarantineManager.ExposedPlaintext);
-            Assert.All(QuarantineManager.ExposedPlaintext!, b => Assert.Equal(0, b));
+            Assert.NotNull(qm.ExposedPlaintext);
+            Assert.All(qm.ExposedPlaintext!, b => Assert.Equal(0, b));
             Assert.True(File.Exists(sample));
         }
         finally
@@ -379,19 +379,18 @@ public sealed class QuarantineManagerTests
         var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_wipeex_" + Guid.NewGuid().ToString("N"));
         var sample = Path.Combine(root, "sample.bin");
         Directory.CreateDirectory(root);
-        QuarantineManager.ThrowAfterRead = true;
         try
         {
             File.WriteAllBytes(sample, [0xAB, 0xCD, 0xEF, 0x01]);
             var qm = new QuarantineManager(Path.Combine(root, "q"));
+            qm.ThrowAfterRead = true;
             Assert.False(qm.Quarantine(Threat(sample)));
-            Assert.NotNull(QuarantineManager.ExposedPlaintext);
-            Assert.All(QuarantineManager.ExposedPlaintext!, b => Assert.Equal(0, b));
+            Assert.NotNull(qm.ExposedPlaintext);
+            Assert.All(qm.ExposedPlaintext!, b => Assert.Equal(0, b));
             Assert.True(File.Exists(sample));
         }
         finally
         {
-            QuarantineManager.ThrowAfterRead = false;
             try { Directory.Delete(root, recursive: true); } catch { }
         }
     }
@@ -407,8 +406,8 @@ public sealed class QuarantineManagerTests
             File.WriteAllBytes(sample, [9, 8, 7, 6]);
             var qm = new QuarantineManager(Path.Combine(root, "q"));
             Assert.True(qm.Quarantine(Threat(sample)));
-            Assert.NotNull(QuarantineManager.ExposedPlaintext);
-            Assert.All(QuarantineManager.ExposedPlaintext!, b => Assert.Equal(0, b));
+            Assert.NotNull(qm.ExposedPlaintext);
+            Assert.All(qm.ExposedPlaintext!, b => Assert.Equal(0, b));
         }
         finally
         {

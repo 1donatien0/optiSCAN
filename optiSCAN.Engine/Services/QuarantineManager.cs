@@ -297,13 +297,13 @@ namespace optiSCAN.Services
         /// </summary>
 #if OPTISCAN_TEST_HOOKS
         /// <summary>Même tableau que celui alloué pour la quarantaine. Les tests vérifient qu'il est effacé.</summary>
-        internal static byte[]? ExposedPlaintext { get; private set; }
+        internal byte[]? ExposedPlaintext { get; private set; }
 
         /// <summary>Fait échouer la lecture après avoir rempli le tampon. Les tests le remettent à faux.</summary>
-        internal static bool ForceIncompleteRead { get; set; }
+        internal bool ForceIncompleteRead { get; set; }
 
         /// <summary>Lève après la lecture. Les tests le remettent à faux.</summary>
-        internal static bool ThrowAfterRead { get; set; }
+        internal bool ThrowAfterRead { get; set; }
 #endif
 
         internal bool Quarantine(ThreatInfo threat, Guid sourceSessionId, string? expectedSha256, ProcessTrust trust)
