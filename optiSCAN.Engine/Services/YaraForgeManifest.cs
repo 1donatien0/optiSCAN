@@ -35,6 +35,14 @@ internal static class YaraForgeManifest
     /// <summary>Seconde clé acceptée pendant une rotation. Vide tant qu'aucune rotation n'est ouverte.</summary>
     internal const string NextPublicKeySpki = "";
 
+    /// <summary>
+    /// Clés acceptées par le binaire : la clé courante, plus la suivante pendant une rotation.
+    /// Les tests passent leurs propres clés à la surcharge de <c>TryAccept</c> qui les reçoit :
+    /// aucune clé de remplacement globale ni modifiable n'existe, dans aucun binaire.
+    /// </summary>
+    internal static IReadOnlyList<string> TrustedPublicKeys() =>
+        string.IsNullOrEmpty(NextPublicKeySpki) ? [PublicKeySpki] : [PublicKeySpki, NextPublicKeySpki];
+
     private static readonly HashSet<string> AllowedFields = new(StringComparer.Ordinal)
     {
         "format", "sequence", "expires", "tag", "asset", "size", "sha256",
@@ -63,12 +71,25 @@ internal static class YaraForgeManifest
         bool sequenceMustIncrease,
         string? installedTag,
         DateTime utcNow,
+        out YaraForgeApprovedPackage? package) =>
+        TryAccept(manifestBytes, signature, minimumSequence, sequenceMustIncrease, installedTag, utcNow,
+            TrustedPublicKeys(), out package);
+
+    /// <summary>Même contrôle, avec les clés publiques acceptées fournies par l'appelant.</summary>
+    internal static bool TryAccept(
+        byte[]? manifestBytes,
+        byte[]? signature,
+        long minimumSequence,
+        bool sequenceMustIncrease,
+        string? installedTag,
+        DateTime utcNow,
+        IReadOnlyList<string> trustedPublicKeys,
         out YaraForgeApprovedPackage? package)
     {
         package = null;
         if (manifestBytes is not { Length: > 0 } || signature is not { Length: > 0 })
             return false;
-        if (!SignatureMatches(manifestBytes, signature))
+        if (!SignatureMatches(manifestBytes, signature, trustedPublicKeys))
             return false;
         if (!TryRead(manifestBytes, out var parsed) || parsed == null)
             return false;
@@ -93,11 +114,14 @@ internal static class YaraForgeManifest
         return true;
     }
 
-    private static bool SignatureMatches(byte[] manifestBytes, byte[] signature)
+    private static bool SignatureMatches(byte[] manifestBytes, byte[] signature, IReadOnlyList<string> trustedPublicKeys)
     {
-        if (Verify(PublicKeySpki, manifestBytes, signature))
-            return true;
-        return !string.IsNullOrEmpty(NextPublicKeySpki) && Verify(NextPublicKeySpki, manifestBytes, signature);
+        foreach (var key in trustedPublicKeys)
+        {
+            if (!string.IsNullOrEmpty(key) && Verify(key, manifestBytes, signature))
+                return true;
+        }
+        return false;
     }
 
     private static bool Verify(string spki, byte[] manifestBytes, byte[] signature)
