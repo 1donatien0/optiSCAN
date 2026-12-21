@@ -30,7 +30,7 @@ public sealed class ProtectionPipeLimitedErrorTests
     {
         await WithServer(async (server, pipeName, account) =>
         {
-            ProtectionPipeServer.ThrowOnNextDispatch = true;
+            server.ThrowOnNextDispatch = true;
             try
             {
                 var output = await RunClient(pipeName, "{\"proto\":1,\"op\":\"ping\"}");
@@ -43,7 +43,7 @@ public sealed class ProtectionPipeLimitedErrorTests
             }
             finally
             {
-                ProtectionPipeServer.ThrowOnNextDispatch = false;
+                server.ThrowOnNextDispatch = false;
             }
 
             var again = await RunClient(pipeName, "{\"proto\":1,\"op\":\"ping\"}");
