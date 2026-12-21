@@ -277,8 +277,10 @@ public sealed class ProtectionPipeServer : IDisposable
 
     /// <summary>
     /// Compte extérieur à l'hôte. Quatre connexions muettes au plus, 200 ms pour le premier
-    /// JSON. Au-delà, un <c>scan_buffer</c> de ce compte est bloqué. Ces tâches ne comptent
-    /// pas dans le plafond des analyses, et la boucle d'écoute ne les attend pas.
+    /// octet. Dès ce premier octet, la connexion quitte la place muette et prend une place
+    /// d'analyse ; le reste du message dispose alors du délai de lecture habituel.
+    /// Au-delà, un <c>scan_buffer</c> de ce compte est bloqué. La boucle d'écoute n'attend
+    /// pas ces tâches.
     /// </summary>
     private async Task AcceptLimitedAsync(NamedPipeServerStream pipe, string account, CancellationToken ct)
     {
@@ -286,19 +288,22 @@ public sealed class ProtectionPipeServer : IDisposable
         var overflow = !heldSilent;
         if (overflow)
             NoteAccountSaturated(account);
+        var heldSlot = false;
+        var promoted = false;
         try
         {
-            string? text = null;
-            using (var read = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            var first = new byte[8192];
+            var firstCount = 0;
+            using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                read.CancelAfter(SilentFirstByteTimeout);
+                wait.CancelAfter(SilentFirstByteTimeout);
                 try
                 {
-                    text = await ProtectionPipeJsonFraming.ReadJsonPayloadAsync(pipe, read.Token).ConfigureAwait(false);
+                    firstCount = await pipe.ReadAsync(first, wait.Token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (!ex.IsFatal())
                 {
-                    text = null;
+                    firstCount = 0;
                     AppLogger.Debug("ProtectionPipeServer", "Connexion sans requête : " + ex.Message);
                 }
             }
@@ -309,15 +314,57 @@ public sealed class ProtectionPipeServer : IDisposable
                 heldSilent = false;
             }
 
-            if (string.IsNullOrEmpty(text))
+            if (firstCount <= 0)
             {
-                // Le JSON n'est pas arrivé dans les 200 ms. Si le compte est déjà saturé,
+                // Aucun octet dans les 200 ms. Si le compte est déjà saturé,
                 // répondre quand même : fermer sans octet faisait échouer le scan lent
                 // (n=0, pas de AMSI.RateLimit) sur un runner chargé.
                 if (overflow || AccountIsSaturated(account))
                     await WriteResponseAsync(pipe, NoteAmsiRateLimit(), ct, TimeSpan.FromSeconds(1)).ConfigureAwait(false);
                 return;
             }
+
+            // Le premier octet est arrivé : la place muette est rendue, et la place d'analyse
+            // est prise tout de suite. Sinon un compte pourrait garder sans plafond des
+            // messages à moitié envoyés pendant tout le délai de lecture.
+            var saturated = overflow || AccountIsSaturated(account);
+            var atCap = Volatile.Read(ref _promoted) >= MaxConcurrentClients;
+            if (saturated || atCap || !TryReserveClientSlot(account))
+            {
+                // L'opération n'est pas encore connue. Un compte saturé reçoit le même
+                // verdict de limite que pour un scan_buffer, comme lorsque la lecture
+                // entière tenait dans les 200 ms.
+                if (saturated)
+                    NoteAccountSaturated(account);
+                var refused = saturated
+                    ? NoteAmsiRateLimit()
+                    : ProtectionPipeResponse.Error("Trop de requêtes simultanées pour ce compte");
+                await WriteResponseAsync(pipe, refused, ct, TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                return;
+            }
+
+            heldSlot = true;
+            Interlocked.Increment(ref _promoted);
+            promoted = true;
+
+            string? text = null;
+            using (var read = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                read.CancelAfter(RequestReadTimeout);
+                try
+                {
+                    text = await ProtectionPipeJsonFraming.ReadJsonPayloadAsync(
+                        pipe, first.AsMemory(0, firstCount), read.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!ex.IsFatal())
+                {
+                    text = null;
+                    AppLogger.Debug("ProtectionPipeServer", "Connexion sans requête : " + ex.Message);
+                }
+            }
+
+            if (string.IsNullOrEmpty(text))
+                return;
 
             ProtectionPipeRequest? request;
             try
@@ -326,53 +373,34 @@ public sealed class ProtectionPipeServer : IDisposable
             }
             catch (Exception ex) when (!ex.IsFatal())
             {
-                // Aucune place d'analyse n'est encore prise : ne pas en libérer une.
+                // La place d'analyse est déjà prise : le finally la rend.
                 AppLogger.Warn("ProtectionPipeServer", "Requête IPC", ex);
                 await WriteResponseAsync(pipe, ProtectionPipeResponse.Error("Requête refusée"), ct, ResponseWriteTimeout).ConfigureAwait(false);
                 return;
             }
 
-            var scan = request?.Operation == ProtectionPipeOperations.ScanBuffer;
-            var saturated = overflow || AccountIsSaturated(account);
-            var atCap = Volatile.Read(ref _promoted) >= MaxConcurrentClients;
-            if (saturated || atCap || !TryReserveClientSlot(account))
-            {
-                if (saturated && scan)
-                    NoteAccountSaturated(account);
-                var response = saturated && scan
-                    ? NoteAmsiRateLimit()
-                    : ProtectionPipeResponse.Error("Trop de requêtes simultanées pour ce compte");
-                await WriteResponseAsync(pipe, response, ct, TimeSpan.FromSeconds(1)).ConfigureAwait(false);
-                return;
-            }
-
-            Interlocked.Increment(ref _promoted);
+            ProtectionPipeResponse response;
             try
             {
-                ProtectionPipeResponse response;
-                try
-                {
-                    var verified = NamedPipeClientAccess.GetImpersonatedClientSid(pipe) ?? NamedPipeClientAccess.UnknownAccount;
-                    response = request == null
-                        ? ProtectionPipeResponse.Error("Requête refusée")
-                        : Dispatch(request, pipe, verified);
-                }
-                catch (Exception ex) when (!ex.IsFatal())
-                {
-                    AppLogger.Warn("ProtectionPipeServer", "Requête IPC", ex);
-                    response = ProtectionPipeResponse.Error("Requête refusée");
-                }
-
-                await WriteResponseAsync(pipe, response, ct, ResponseWriteTimeout).ConfigureAwait(false);
+                var verified = NamedPipeClientAccess.GetImpersonatedClientSid(pipe) ?? NamedPipeClientAccess.UnknownAccount;
+                response = request == null
+                    ? ProtectionPipeResponse.Error("Requête refusée")
+                    : Dispatch(request, pipe, verified);
             }
-            finally
+            catch (Exception ex) when (!ex.IsFatal())
             {
-                Interlocked.Decrement(ref _promoted);
-                ReleaseClientSlot(account);
+                AppLogger.Warn("ProtectionPipeServer", "Requête IPC", ex);
+                response = ProtectionPipeResponse.Error("Requête refusée");
             }
+
+            await WriteResponseAsync(pipe, response, ct, ResponseWriteTimeout).ConfigureAwait(false);
         }
         finally
         {
+            if (promoted)
+                Interlocked.Decrement(ref _promoted);
+            if (heldSlot)
+                ReleaseClientSlot(account);
             if (heldSilent)
                 EndSilent(account);
             await DisposePipeAsync(pipe).ConfigureAwait(false);
@@ -573,7 +601,7 @@ public sealed class ProtectionPipeServer : IDisposable
     }
 
 #if OPTISCAN_TEST_HOOKS
-    internal static bool ThrowOnNextDispatch { get; set; }
+    internal bool ThrowOnNextDispatch { get; set; }
 
     internal int PromotedNow => Volatile.Read(ref _promoted);
 

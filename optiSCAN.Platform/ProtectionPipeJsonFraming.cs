@@ -15,11 +15,39 @@ public static class ProtectionPipeJsonFraming
     /// lecture ré-analysait tout le tampon à chaque bloc, soit jusqu'à 128 analyses d'un message
     /// de 1 Mo envoyé par n'importe quel compte (audit A10). Le format sur le fil ne change pas.
     /// </summary>
-    public static async Task<string> ReadJsonPayloadAsync(Stream stream, CancellationToken ct, int maxBytes = DefaultMaxBytes)
+    public static Task<string> ReadJsonPayloadAsync(Stream stream, CancellationToken ct, int maxBytes = DefaultMaxBytes) =>
+        ReadJsonPayloadAsync(stream, ReadOnlyMemory<byte>.Empty, ct, maxBytes);
+
+    /// <summary>
+    /// Même lecture, en reprenant un premier bloc déjà reçu. Le scanner continue sur ces
+    /// octets : le début du message n'est pas relu, et un objet déjà complet est rendu sans
+    /// attendre la suite.
+    /// </summary>
+    public static async Task<string> ReadJsonPayloadAsync(
+        Stream stream,
+        ReadOnlyMemory<byte> alreadyRead,
+        CancellationToken ct,
+        int maxBytes = DefaultMaxBytes)
     {
         using var ms = new MemoryStream();
         var buf = new byte[8192];
         var scanner = new JsonEndScanner();
+
+        if (!alreadyRead.IsEmpty)
+        {
+            var take = Math.Min(alreadyRead.Length, maxBytes);
+            ms.Write(alreadyRead.Span[..take]);
+            var first = scanner.Feed(alreadyRead.Span[..take]);
+            if (first == JsonEndScanner.State.Complete)
+                return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+
+            if (first == JsonEndScanner.State.Scalar)
+            {
+                var text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                if (IsCompleteJson(text))
+                    return text;
+            }
+        }
 
         while (ms.Length < maxBytes)
         {
