@@ -295,6 +295,17 @@ namespace optiSCAN.Services
         /// Même opération, avec un niveau de confiance explicite. Les tests simulent SYSTEM
         /// sans élever le processus.
         /// </summary>
+#if OPTISCAN_TEST_HOOKS
+        /// <summary>Même tableau que celui alloué pour la quarantaine. Les tests vérifient qu'il est effacé.</summary>
+        internal static byte[]? ExposedPlaintext { get; private set; }
+
+        /// <summary>Fait échouer la lecture après avoir rempli le tampon. Les tests le remettent à faux.</summary>
+        internal static bool ForceIncompleteRead { get; set; }
+
+        /// <summary>Lève après la lecture. Les tests le remettent à faux.</summary>
+        internal static bool ThrowAfterRead { get; set; }
+#endif
+
         internal bool Quarantine(ThreatInfo threat, Guid sourceSessionId, string? expectedSha256, ProcessTrust trust)
         {
             if (!IsAvailable)
@@ -305,6 +316,7 @@ namespace optiSCAN.Services
 
             SafePathDelete.QuarantineHandle? source = null;
             var committed = false;
+            byte[]? plaintext = null;
             try
             {
                 // 1. Un seul accès au fichier, de la lecture à la suppression : le nom ne peut
@@ -350,12 +362,26 @@ namespace optiSCAN.Services
                     return false;
                 }
 
-                var plaintext = new byte[len];
+                plaintext = new byte[len];
+#if OPTISCAN_TEST_HOOKS
+                ExposedPlaintext = plaintext;
+                if (ForceIncompleteRead)
+                {
+                    if (plaintext.Length > 0)
+                        plaintext[0] = 0x5A;
+                    AppLogger.Warn("QuarantineManager", $"Lecture incomplète, quarantaine annulée : {threat.FilePath}");
+                    return false;
+                }
+#endif
                 if (!source.TryReadAll(plaintext))
                 {
                     AppLogger.Warn("QuarantineManager", $"Lecture incomplète, quarantaine annulée : {threat.FilePath}");
                     return false;
                 }
+#if OPTISCAN_TEST_HOOKS
+                if (ThrowAfterRead)
+                    throw new InvalidOperationException("échec injecté après la lecture");
+#endif
 
                 // 2. Hash SHA-256 du plaintext (pour détecter une corruption à la
                 //    restauration et tracer l'identité du fichier).
@@ -446,9 +472,6 @@ namespace optiSCAN.Services
                 threat.Status = ThreatStatus.Quarantined;
                 threat.QuarantinePath = qPath;
 
-                // 6. Wipe du plaintext en RAM (réduit la fenêtre d'exposition mémoire).
-                CryptographicOperations.ZeroMemory(plaintext);
-
                 return true;
             }
             catch (Exception ex) when (!ex.IsFatal())
@@ -458,6 +481,8 @@ namespace optiSCAN.Services
             }
             finally
             {
+                if (plaintext != null)
+                    CryptographicOperations.ZeroMemory(plaintext);
                 // Échec après le marquage : l'original ne doit pas disparaître sans entrée de quarantaine.
                 if (!committed)
                     source?.CancelDelete();
