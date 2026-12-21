@@ -228,7 +228,14 @@ public sealed class ProtectionPipeServer : IDisposable
                 // retenir cette boucle. Sous charge, le scan arrivait après la fin du quota.
                 handlers.Add(AcceptClientAsync(connected, ct));
                 if (handlers.Count > 128)
+                {
+                    foreach (var handler in handlers)
+                    {
+                        if (handler.IsFaulted)
+                            AppLogger.Warn("ProtectionPipeServer", "Gestionnaire de pipe en échec", handler.Exception);
+                    }
                     handlers.RemoveAll(t => t.IsCompleted);
+                }
             }
         }
         finally
@@ -312,7 +319,19 @@ public sealed class ProtectionPipeServer : IDisposable
                 return;
             }
 
-            var request = JsonSerializer.Deserialize<ProtectionPipeRequest>(text, JsonOptions);
+            ProtectionPipeRequest? request;
+            try
+            {
+                request = JsonSerializer.Deserialize<ProtectionPipeRequest>(text, JsonOptions);
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                // Aucune place d'analyse n'est encore prise : ne pas en libérer une.
+                AppLogger.Warn("ProtectionPipeServer", "Requête IPC", ex);
+                await WriteResponseAsync(pipe, ProtectionPipeResponse.Error("Requête refusée"), ct, ResponseWriteTimeout).ConfigureAwait(false);
+                return;
+            }
+
             var scan = request?.Operation == ProtectionPipeOperations.ScanBuffer;
             var saturated = overflow || AccountIsSaturated(account);
             var atCap = Volatile.Read(ref _promoted) >= MaxConcurrentClients;
@@ -330,10 +349,20 @@ public sealed class ProtectionPipeServer : IDisposable
             Interlocked.Increment(ref _promoted);
             try
             {
-                var verified = NamedPipeClientAccess.GetImpersonatedClientSid(pipe) ?? NamedPipeClientAccess.UnknownAccount;
-                var response = request == null
-                    ? ProtectionPipeResponse.Error("Requête refusée")
-                    : Dispatch(request, pipe, verified);
+                ProtectionPipeResponse response;
+                try
+                {
+                    var verified = NamedPipeClientAccess.GetImpersonatedClientSid(pipe) ?? NamedPipeClientAccess.UnknownAccount;
+                    response = request == null
+                        ? ProtectionPipeResponse.Error("Requête refusée")
+                        : Dispatch(request, pipe, verified);
+                }
+                catch (Exception ex) when (!ex.IsFatal())
+                {
+                    AppLogger.Warn("ProtectionPipeServer", "Requête IPC", ex);
+                    response = ProtectionPipeResponse.Error("Requête refusée");
+                }
+
                 await WriteResponseAsync(pipe, response, ct, ResponseWriteTimeout).ConfigureAwait(false);
             }
             finally
@@ -516,20 +545,8 @@ public sealed class ProtectionPipeServer : IDisposable
             response = ProtectionPipeResponse.Error("Requête refusée");
         }
 
-        var outBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(response, JsonOptions));
-        // Un client qui ne lit pas sa réponse ne garde pas une place d'écoute indéfiniment.
-        using var writeDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        writeDeadline.CancelAfter(ResponseWriteTimeout);
-        try
-        {
-            await pipe.WriteAsync(outBytes, writeDeadline.Token).ConfigureAwait(false);
-            await pipe.FlushAsync(writeDeadline.Token).ConfigureAwait(false);
-            await WaitForClientReadAsync(pipe, writeDeadline.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            AppLogger.Debug("ProtectionPipeServer", "Réponse abandonnée : le client ne lit pas");
-        }
+        // Un client qui ne lit pas sa réponse, ou qui part avant de la lire, ne fait pas échouer la tâche.
+        await WriteResponseAsync(pipe, response, ct, ResponseWriteTimeout).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -555,8 +572,40 @@ public sealed class ProtectionPipeServer : IDisposable
         }
     }
 
+#if OPTISCAN_TEST_HOOKS
+    internal static bool ThrowOnNextDispatch { get; set; }
+
+    internal int PromotedNow => Volatile.Read(ref _promoted);
+
+    internal int SilentNow(string account)
+    {
+        lock (_silentByAccount)
+        {
+            _silentByAccount.TryGetValue(account, out var used);
+            return used;
+        }
+    }
+
+    internal int SlotsNow(string account)
+    {
+        lock (_slotsByAccount)
+        {
+            _slotsByAccount.TryGetValue(account, out var used);
+            return used;
+        }
+    }
+#endif
+
     private ProtectionPipeResponse Dispatch(ProtectionPipeRequest request, NamedPipeServerStream pipe, string account)
     {
+#if OPTISCAN_TEST_HOOKS
+        if (ThrowOnNextDispatch)
+        {
+            ThrowOnNextDispatch = false;
+            throw new InvalidOperationException("échec injecté dans Dispatch");
+        }
+#endif
+
         // Client absent du champ "proto" = client historique (v1). Un client plus récent que le
         // serveur est refusé explicitement plutôt que mal interprété.
         var clientProto = request.ProtocolVersion ?? 1;
