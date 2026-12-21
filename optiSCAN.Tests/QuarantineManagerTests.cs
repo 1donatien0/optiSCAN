@@ -195,4 +195,162 @@ public sealed class QuarantineManagerTests
         var roundTrip = System.Text.Json.JsonSerializer.Deserialize<List<QuarantineEntry>>(v2Json)!;
         Assert.Equal(entry.SourceSessionId, roundTrip[0].SourceSessionId);
     }
+
+    [Fact]
+    public void DeletePermanently_keeps_the_entry_when_the_manifest_cannot_be_saved()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_del_" + Guid.NewGuid().ToString("N"));
+        var qDir = Path.Combine(root, "quarantine");
+        var sample = Path.Combine(root, "sample.bin");
+        Directory.CreateDirectory(root);
+        string? hash = null;
+        try
+        {
+            var payload = new byte[] { 4, 5, 6, 7, 8 };
+            File.WriteAllBytes(sample, payload);
+            Assert.True(ThreatRemediationService.TryCreateSafetyCopy(payload));
+
+            var qm = new QuarantineManager(qDir);
+            Assert.True(qm.Quarantine(Threat(sample, payload.Length)));
+            var entry = Assert.Single(qm.GetEntries());
+            hash = entry.Sha256;
+            var quarantinePath = entry.QuarantinePath;
+
+            using (new FileStream(Path.Combine(qDir, "manifest.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.False(qm.DeletePermanently(entry.Id));
+                Assert.Single(qm.GetEntries());
+                Assert.True(File.Exists(quarantinePath));
+                Assert.Equal(payload, ThreatRemediationService.TryReadSafetyCopy(hash));
+                Assert.Equal(0, qm.PurgeAll());
+                Assert.Single(qm.GetEntries());
+            }
+
+            qm.Dispose();
+            var reloaded = new QuarantineManager(qDir);
+            var again = Assert.Single(reloaded.GetEntries());
+            Assert.Equal(entry.Id, again.Id);
+            Assert.True(File.Exists(again.QuarantinePath));
+            Assert.True(reloaded.Restore(again.Id));
+            Assert.Equal(payload, File.ReadAllBytes(sample));
+            reloaded.Dispose();
+        }
+        finally
+        {
+            if (hash != null)
+                ThreatRemediationService.DeleteSafetyCopies(hash);
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void DeletePermanently_removes_the_entry_after_the_manifest_is_saved()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_delok_" + Guid.NewGuid().ToString("N"));
+        var qDir = Path.Combine(root, "quarantine");
+        var sample = Path.Combine(root, "sample.bin");
+        Directory.CreateDirectory(root);
+        string? hash = null;
+        try
+        {
+            var payload = new byte[] { 9, 9, 9, 1 };
+            File.WriteAllBytes(sample, payload);
+            Assert.True(ThreatRemediationService.TryCreateSafetyCopy(payload));
+
+            var qm = new QuarantineManager(qDir);
+            Assert.True(qm.Quarantine(Threat(sample, payload.Length)));
+            var entry = Assert.Single(qm.GetEntries());
+            hash = entry.Sha256;
+
+            Assert.True(qm.DeletePermanently(entry.Id));
+            Assert.Empty(qm.GetEntries());
+            Assert.False(File.Exists(entry.QuarantinePath));
+            Assert.Null(ThreatRemediationService.TryReadSafetyCopy(hash));
+            qm.Dispose();
+
+            var reloaded = new QuarantineManager(qDir);
+            Assert.Empty(reloaded.GetEntries());
+            reloaded.Dispose();
+        }
+        finally
+        {
+            if (hash != null)
+                ThreatRemediationService.DeleteSafetyCopies(hash);
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void DeletePermanently_drops_the_entry_even_if_the_encrypted_file_stays()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_delorphan_" + Guid.NewGuid().ToString("N"));
+        var qDir = Path.Combine(root, "quarantine");
+        var sample = Path.Combine(root, "sample.bin");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var payload = new byte[] { 2, 4, 6, 8 };
+            File.WriteAllBytes(sample, payload);
+            var qm = new QuarantineManager(qDir);
+            Assert.True(qm.Quarantine(Threat(sample, payload.Length)));
+            var entry = Assert.Single(qm.GetEntries());
+
+            using (new FileStream(entry.QuarantinePath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.True(qm.DeletePermanently(entry.Id));
+                Assert.Empty(qm.GetEntries());
+                Assert.True(File.Exists(entry.QuarantinePath));
+            }
+
+            qm.Dispose();
+            var reloaded = new QuarantineManager(qDir);
+            Assert.Empty(reloaded.GetEntries());
+            reloaded.Dispose();
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void CompleteExternalRestore_keeps_the_entry_when_the_manifest_cannot_be_saved()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_ext_" + Guid.NewGuid().ToString("N"));
+        var qDir = Path.Combine(root, "quarantine");
+        var sample = Path.Combine(root, "sample.bin");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var payload = new byte[] { 3, 1, 4, 1 };
+            File.WriteAllBytes(sample, payload);
+            var qm = new QuarantineManager(qDir);
+            Assert.True(qm.Quarantine(Threat(sample, payload.Length)));
+            var entry = Assert.Single(qm.GetEntries());
+
+            using (new FileStream(Path.Combine(qDir, "manifest.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.False(qm.CompleteExternalRestore(entry));
+                Assert.Single(qm.GetEntries());
+                Assert.True(File.Exists(entry.QuarantinePath));
+            }
+
+            Assert.True(qm.CompleteExternalRestore(entry));
+            Assert.Empty(qm.GetEntries());
+            Assert.False(File.Exists(entry.QuarantinePath));
+            qm.Dispose();
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    private static ThreatInfo Threat(string path, int size) => new()
+    {
+        FilePath = path,
+        VirusName = "UnitTest",
+        FileSize = size,
+        DetectedAt = DateTime.UtcNow,
+    };
 }
