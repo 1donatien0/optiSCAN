@@ -21,6 +21,9 @@ public interface IOptionsServices : IViewServices
 
     void ApplyAutoQuarantine(bool enabled);
 
+    /// <summary>Message quand le service n'a pas appliqué le dernier réglage de protection.</summary>
+    string? PolicyPushNotice { get; }
+
     DefenderCoexistenceStatus GetDefenderCoexistenceStatus();
 
     void RefreshDefenderExclusions();

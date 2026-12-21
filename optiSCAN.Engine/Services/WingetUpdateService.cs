@@ -234,7 +234,7 @@ namespace optiSCAN.Services
                 for (var c = 0; c < header.Length; c++)
                 {
                     if (!char.IsWhiteSpace(header[c]) && (c == 0 || char.IsWhiteSpace(header[c - 1])))
-                        starts.Add(DisplayColumnAt(header, c));
+                        starts.Add(TerminalColumnWidth.ColumnAt(header, c));
                 }
                 if (starts.Count < 3)
                     continue;
@@ -292,14 +292,14 @@ namespace optiSCAN.Services
                 // Ligne de bilan (« 12 mises à niveau disponibles. », toutes langues) : elle n'a
                 // pas d'identifiant d'un seul mot dans la colonne Id. Un nom qui commence par un
                 // chiffre (7-Zip) n'arrête plus la lecture.
-                var id = DisplayWidth(l) > idxId ? SafeColumn(l, idxId, idxVersion) : string.Empty;
+                var id = TerminalColumnWidth.Of(l) > idxId ? SafeColumn(l, idxId, idxVersion) : string.Empty;
                 if (!LooksLikePackageId(id))
                 {
                     if (char.IsDigit(l.TrimStart().FirstOrDefault()))
                         break;
                     continue;
                 }
-                if (DisplayWidth(l) <= idxVersion)
+                if (TerminalColumnWidth.Of(l) <= idxVersion)
                     continue;
 
                 result.Add(new WingetPackageUpdate
@@ -314,106 +314,13 @@ namespace optiSCAN.Services
         }
 
         /// <summary>
-        /// Largeur d'affichage d'un point de code : 2 pour les caractères pleine
-        /// largeur (CJK, formes pleine largeur, emoji courants), 1 sinon.
-        /// Les séquences emoji jointes et les marques de largeur nulle restent
-        /// hors du périmètre.
+        /// Coupe <paramref name="line"/> entre deux colonnes d'affichage. winget aligne ses colonnes
+        /// à l'écran : un caractère pleine largeur occupe deux colonnes mais un seul <c>char</c>,
+        /// une marque combinante aucune ; les positions de l'en-tête sont donc des colonnes, pas
+        /// des index (voir <see cref="TerminalColumnWidth"/>).
         /// </summary>
-        internal static int CodePointWidth(int codePoint)
-        {
-            if (codePoint < 0x1100)
-                return 1;
-            // East Asian Wide / Fullwidth : blocs CJK, Hiragana, Katakana, Hangul,
-            // formes pleine largeur (U+FF00–U+FF60, U+FFE0–U+FFE6), et emoji courants.
-            if (codePoint is >= 0x1100 and <= 0x115F          // Hangul Jamo initial
-                or >= 0x2E80 and <= 0x303E                    // CJK radicals, symboles
-                or >= 0x3041 and <= 0x33FF                    // Hiragana, Katakana, CJK
-                or >= 0x3400 and <= 0x4DBF                    // CJK Ext A
-                or >= 0x4E00 and <= 0x9FFF                    // CJK Unified Ideographs
-                or >= 0xA000 and <= 0xA4CF                    // Yi
-                or >= 0xA960 and <= 0xA97F                    // Hangul Jamo Extended-A
-                or >= 0xAC00 and <= 0xD7A3                    // Hangul syllables
-                or >= 0xF900 and <= 0xFAFF                    // CJK compatibility ideographs
-                or >= 0xFE10 and <= 0xFE19                    // vertical forms
-                or >= 0xFE30 and <= 0xFE6F                    // CJK compatibility forms
-                or >= 0xFF00 and <= 0xFF60                    // full-width forms
-                or >= 0xFFE0 and <= 0xFFE6                    // full-width signs
-                or >= 0x1F300 and <= 0x1F64F                  // misc symbols, emoji
-                or >= 0x1F900 and <= 0x1F9FF                  // supplemental symbols, emoji
-                or >= 0x1F680 and <= 0x1F6FF                  // transport emoji
-                or >= 0x20000 and <= 0x3FFFD)                 // CJK Ext B+
-            {
-                return 2;
-            }
-            return 1;
-        }
-
-        /// <summary>Largeur d'affichage totale d'une ligne, en colonnes.</summary>
-        internal static int DisplayWidth(string text)
-        {
-            var width = 0;
-            var i = 0;
-            while (i < text.Length)
-            {
-                width += CodePointWidth(CodePointAt(text, i, out var chars));
-                i += chars;
-            }
-            return width;
-        }
-
-        /// <summary>Colonne d'affichage (0-indexée) où commence le caractère à <paramref name="charIndex"/>.</summary>
-        private static int DisplayColumnAt(string text, int charIndex)
-        {
-            var column = 0;
-            var i = 0;
-            while (i < charIndex && i < text.Length)
-            {
-                column += CodePointWidth(CodePointAt(text, i, out var chars));
-                i += chars;
-            }
-            return column;
-        }
-
-        private static int CodePointAt(string text, int index, out int chars)
-        {
-            chars = 1;
-            if (char.IsHighSurrogate(text[index]) && index + 1 < text.Length
-                && char.IsLowSurrogate(text[index + 1]))
-            {
-                chars = 2;
-                return char.ConvertToUtf32(text[index], text[index + 1]);
-            }
-            return text[index];
-        }
-
-        /// <summary>
-        /// Coupe <paramref name="line"/> entre deux colonnes d'affichage. winget
-        /// aligne ses colonnes à l'écran : un caractère pleine largeur occupe deux
-        /// colonnes mais un seul <c>char</c>, donc les index de l'en-tête ne
-        /// s'appliquent pas directement aux lignes.
-        /// </summary>
-        private static string SafeColumn(string line, int start, int end)
-        {
-            int startChar = CharIndexAtColumn(line, start);
-            if (startChar >= line.Length) return string.Empty;
-            int endChar = end == int.MaxValue ? line.Length : CharIndexAtColumn(line, end);
-            endChar = Math.Min(endChar, line.Length);
-            if (endChar <= startChar) return string.Empty;
-            return line[startChar..endChar].Trim();
-        }
-
-        /// <summary>Index <c>char</c> où commence la colonne d'affichage <paramref name="column"/>.</summary>
-        private static int CharIndexAtColumn(string text, int column)
-        {
-            var width = 0;
-            var i = 0;
-            while (i < text.Length && width < column)
-            {
-                width += CodePointWidth(CodePointAt(text, i, out var chars));
-                i += chars;
-            }
-            return i;
-        }
+        private static string SafeColumn(string line, int start, int end) =>
+            TerminalColumnWidth.Slice(line, start, end);
 
         // ── Codes de sortie winget ───────────────────────────────────────────
         // Référence : https://github.com/microsoft/winget-cli/blob/master/doc/windows/package-manager/winget/returnCodes.md
@@ -595,14 +502,14 @@ namespace optiSCAN.Services
                 var l = lines[i];
                 if (string.IsNullOrWhiteSpace(l))
                     break;
-                var id = DisplayWidth(l) > idxId ? SafeColumn(l, idxId, idxVersion) : string.Empty;
+                var id = TerminalColumnWidth.Of(l) > idxId ? SafeColumn(l, idxId, idxVersion) : string.Empty;
                 if (!LooksLikePackageId(id))
                 {
                     if (LooksLikeTableFooter(l))
                         break;
                     continue;
                 }
-                if (DisplayWidth(l) <= idxVersion)
+                if (TerminalColumnWidth.Of(l) <= idxVersion)
                     continue;
 
                 result.Add((id, SafeColumn(l, idxVersion, idxVersionEnd)));

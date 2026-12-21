@@ -814,113 +814,74 @@ public sealed class ProtectionPipeServer : IDisposable
 
     private bool AmsiDegradedNow() => DateTime.UtcNow.Ticks < Volatile.Read(ref _amsiDegradedUntilTicks);
 
+    private static readonly System.Text.Encoding Utf16LeLenient =
+        new System.Text.UnicodeEncoding(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: false);
+
     /// <summary>
-    /// PowerShell et les hôtes de scripts soumettent leur texte en UTF-16LE. Les signatures ClamAV
-    /// et la plupart des règles YARA visent le texte ASCII/UTF-8 : un contenu reconnu comme
-    /// UTF-16LE (BOM, ou structure de texte UTF-16LE) est analysé en UTF-8. Tout autre contenu est
-    /// analysé tel quel.
+    /// PowerShell et les hôtes de scripts soumettent leur texte en UTF-16LE, alors que les signatures
+    /// ClamAV et la plupart des règles YARA visent le texte ASCII/UTF-8. Un contenu qui ressemble à
+    /// du UTF-16LE (BOM, ou texte décodé plausible) est analysé sous ses deux formes : les octets
+    /// reçus, suivis d'un saut de ligne et de leur conversion UTF-8. Les octets d'origine restent
+    /// donc toujours analysés : une détection erronée ne coûte que de la place, jamais de la
+    /// couverture (les règles YARA « wide » et les signatures binaires voient le contenu réel), et
+    /// un contenu piégé pour tromper la détection n'échappe pas à l'analyse brute.
+    /// Un contenu qui ne ressemble pas à du UTF-16LE est rendu tel quel (même instance).
     /// </summary>
     internal static byte[] NormalizeAmsiText(byte[] bytes)
     {
         if (bytes.Length < 4)
             return bytes;
-        var start = 0;
-        var hasBom = bytes[0] == 0xFF && bytes[1] == 0xFE;
-        if (hasBom)
-            start = 2;
-        else if (!LooksLikeUtf16LeText(bytes))
-            return bytes;
-
-        var length = bytes.Length - start;
-        if (length % 2 != 0)
-            length--; // décoder tout sauf le dernier octet
+        var start = bytes[0] == 0xFF && bytes[1] == 0xFE ? 2 : 0;
+        var length = (bytes.Length - start) & ~1; // un octet final orphelin n'est pas décodé
         if (length < 2)
             return bytes;
-        var text = new System.Text.UnicodeEncoding(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: false)
-            .GetString(bytes, start, length);
-        return System.Text.Encoding.UTF8.GetBytes(text);
+
+        var text = Utf16LeLenient.GetString(bytes, start, length);
+        if (start == 0 && !LooksLikeUtf16Text(text))
+            return bytes;
+
+        var utf8 = System.Text.Encoding.UTF8.GetBytes(text);
+        var combined = new byte[bytes.Length + 1 + utf8.Length];
+        bytes.CopyTo(combined, 0);
+        combined[bytes.Length] = (byte)'\n';
+        utf8.CopyTo(combined, bytes.Length + 1);
+        return combined;
     }
 
-    private static bool LooksLikeUtf16LeText(byte[] bytes)
+    /// <summary>
+    /// Vrai si <paramref name="decoded"/> (les octets lus comme UTF-16LE) ressemble à du texte :
+    /// au moins une unité ASCII imprimable ou de mise en page (un texte ASCII brut lu en UTF-16 n'en
+    /// produit jamais, faute d'octet nul), et au plus 10 % d'unités suspectes (contrôles, caractère
+    /// de remplacement d'une paire coupée, zone privée, non attribué), une seule tolérée pour un
+    /// texte court. Le texte peut être majoritairement non latin (cyrillique, grec, CJK…).
+    /// </summary>
+    internal static bool LooksLikeUtf16Text(string decoded)
     {
-        var pairCount = bytes.Length / 2;
-        if (pairCount < 2)
-            return false;
-
-        const int windowPairs = 256;
-        int asciiText = 0;
-        int badAscii = 0;
-        int zeroLo = 0;
-        int badOther = 0;
-        int surrogates = 0;
-        int sampled = 0;
-
-        Span<int> starts = stackalloc int[5];
-        starts[0] = 0;
-        starts[1] = Math.Max(0, pairCount / 4 - windowPairs / 2);
-        starts[2] = Math.Max(0, pairCount / 2 - windowPairs / 2);
-        starts[3] = Math.Max(0, (pairCount * 3) / 4 - windowPairs / 2);
-        starts[4] = Math.Max(0, pairCount - windowPairs);
-
-        int lastEnd = 0;
-        for (int w = 0; w < starts.Length; w++)
+        int ascii = 0, suspicious = 0, units = 0;
+        foreach (var rune in decoded.EnumerateRunes())
         {
-            int startPair = starts[w];
-            int endPair = Math.Min(pairCount, startPair + windowPairs);
-            if (startPair < lastEnd)
-                startPair = lastEnd;
-            if (startPair >= endPair)
-                continue;
-            for (int p = startPair; p < endPair; p++)
+            units++;
+            var value = rune.Value;
+            if (value is 0x09 or 0x0A or 0x0D || value is >= 0x20 and <= 0x7E)
             {
-                int i = p * 2;
-                byte lo = bytes[i];
-                byte hi = bytes[i + 1];
-                var cu = (char)(lo | (hi << 8));
-                if (char.IsSurrogate(cu))
-                {
-                    // paire (ou moitié) de substitution : unité de texte légitime, jamais U+XX00
-                    surrogates++;
-                }
-                else if (hi == 0)
-                {
-                    if (lo == 0x09 || lo == 0x0A || lo == 0x0D || (lo >= 0x20 && lo <= 0x7E) || lo >= 0xA0)
-                        asciiText++;
-                    else
-                        badAscii++; // NUL, contrôles C0, DEL, contrôles C1
-                }
-                else if (lo == 0)
-                {
-                    zeroLo++; // unité U+XX00, rare dans du texte
-                    if (char.IsControl(cu))
-                        badOther++;
-                }
-                else if (char.IsControl(cu))
-                {
-                    badOther++;
-                }
-                sampled++;
+                ascii++;
+                continue;
             }
-            lastEnd = endPair;
+            switch (System.Text.Rune.GetUnicodeCategory(rune))
+            {
+                case System.Globalization.UnicodeCategory.Control:
+                case System.Globalization.UnicodeCategory.PrivateUse:
+                case System.Globalization.UnicodeCategory.OtherNotAssigned:
+                case System.Globalization.UnicodeCategory.Surrogate:
+                    suspicious++;
+                    break;
+                default:
+                    if (value == 0xFFFD)
+                        suspicious++;
+                    break;
+            }
         }
-
-        if (sampled < 2)
-            return false;
-        // L'ASCII brut lu comme UTF-16LE ne contient jamais d'octet nul ; un vrai texte UTF-16LE
-        // contient des unités ASCII (espace, retour ligne, ponctuation, mots-clés) à octet haut nul.
-        // Les surrogates ne sont pas des unités ASCII : la borne porte sur les unités restantes,
-        // sinon un court texte UTF-16 contenant une paire coupée serait rejeté.
-        var minAscii = Math.Min(4, sampled - surrogates);
-        if (asciiText < minAscii)
-            return false;
-        if ((zeroLo + badAscii) > sampled * 0.10)
-            return false;
-        if (badOther > sampled * 0.05)
-            return false;
-        // Soit une part notable d'ASCII, soit un texte quasi propre (préfixe non-latin + commandes ASCII).
-        var cleanText = (zeroLo + badAscii) <= sampled * 0.02 && badOther <= sampled * 0.02;
-        var ratioOk = asciiText >= sampled * 0.05;
-        return ratioOk || cleanText;
+        return ascii > 0 && suspicious <= Math.Max(1, units / 10);
     }
 
     /// <summary>Nom de la copie : seules les extensions envoyées par le fournisseur sont gardées.</summary>

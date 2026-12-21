@@ -13,6 +13,22 @@ public enum ScanInvocation
     Scheduled
 }
 
+/// <summary>Ce qu'est devenue une demande de scan planifié adressée à l'interface.</summary>
+public enum ScheduledScanOutcome
+{
+    /// <summary>Aucune interface n'a traité la demande.</summary>
+    NotHandled,
+
+    /// <summary>Le scan a démarré.</summary>
+    Started,
+
+    /// <summary>Une analyse en cours couvre déjà la demande (complète, ou du même type) : rien à faire.</summary>
+    AlreadyCovered,
+
+    /// <summary>Reportée : un nouvel essai aura lieu (analyse d'un autre type en cours, mode jeu).</summary>
+    Deferred,
+}
+
 /// <summary>Résultat de la décision de démarrer un scan planifié transféré à l'interface.</summary>
 public enum ScheduledScanDecision
 {
@@ -42,6 +58,33 @@ public static class ScheduledScanPolicy
         return ScheduledScanDecision.Start;
     }
 
+    /// <summary>Intervalle entre deux essais d'un scan planifié reporté.</summary>
+    public static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(10);
+
+    /// <summary>Au-delà, un scan planifié toujours reporté est abandonné jusqu'à la prochaine échéance.</summary>
+    public static readonly TimeSpan MaxDeferral = TimeSpan.FromHours(6);
+
+    /// <summary>
+    /// Devenir d'une demande : démarrée, déjà couverte par l'analyse en cours, ou reportée.
+    /// Une analyse en cours ne couvre la demande que si elle est complète ou du même type : une
+    /// analyse rapide ou d'un dossier en cours ne remplace pas l'analyse complète planifiée.
+    /// </summary>
+    public static ScheduledScanOutcome Resolve(ScheduledScanDecision decision, ScanType? runningScan, ScanType requested) =>
+        decision switch
+        {
+            ScheduledScanDecision.Start => ScheduledScanOutcome.Started,
+            ScheduledScanDecision.SkipBecauseScanRunning when runningScan is ScanType running
+                && (running == ScanType.FullScan || running == requested) => ScheduledScanOutcome.AlreadyCovered,
+            _ => ScheduledScanOutcome.Deferred,
+        };
+
+    /// <summary>Deux demandes reportées se fondent en une seule ; une analyse complète l'emporte.</summary>
+    public static ScanType MergePending(ScanType? pending, ScanType requested) =>
+        pending == ScanType.FullScan || requested == ScanType.FullScan ? ScanType.FullScan : requested;
+
+    /// <summary>Vrai si la demande reportée depuis <paramref name="pendingSinceUtc"/> doit être abandonnée.</summary>
+    public static bool HasExpired(DateTime pendingSinceUtc, DateTime nowUtc) => nowUtc - pendingSinceUtc >= MaxDeferral;
+
     /// <summary>Vrai si l'interface doit démarrer le scan planifié : aucune analyse en cours, mode jeu absent.</summary>
     public static bool CanStartScheduledScan(bool scanInProgress, bool gameModeSuppressed)
         => Decide(scanInProgress, gameModeSuppressed) == ScheduledScanDecision.Start;
@@ -54,11 +97,15 @@ public static class ScheduledScanPolicy
         _ => null
     };
 
-    /// <summary>Mode transmis dans wParam du message IPC ; null si la valeur est inconnue.</summary>
-    public static ScanType? ResolveRequestedScanType(int requested) => requested switch
+    /// <summary>
+    /// Mode transmis dans wParam du message IPC ; null si la valeur est inconnue. Le message est
+    /// diffusé à toute la session : la valeur vient d'un processus quelconque et n'est jamais
+    /// convertie sans contrôle (un wParam 64 bits hors plage ne lève pas d'exception).
+    /// </summary>
+    public static ScanType? ResolveRequestedScanType(long requested) => requested switch
     {
-        (int)ScanType.FullScan => ScanType.FullScan,
-        (int)ScanType.QuickScan => ScanType.QuickScan,
+        (long)ScanType.FullScan => ScanType.FullScan,
+        (long)ScanType.QuickScan => ScanType.QuickScan,
         _ => null
     };
 

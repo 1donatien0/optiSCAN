@@ -894,22 +894,36 @@ namespace optiSCAN.Services
 
         public bool DeletePermanently(string quarantineId)
         {
-            QuarantineEntry? entry;
-            lock (_lock) { entry = _doc.Entries.Find(e => e.Id == quarantineId); }
-            if (entry == null) return false;
-
             try
             {
-                if (File.Exists(entry.QuarantinePath))
-                    File.Delete(entry.QuarantinePath);
-
+                QuarantineEntry entry;
                 bool sharedHash;
                 lock (_lock)
                 {
+                    var index = _doc.Entries.FindIndex(e => e.Id == quarantineId);
+                    if (index < 0) return false;
+                    entry = _doc.Entries[index];
+                    _doc.Entries.RemoveAt(index);
+                    if (!TrySaveManifest())
+                    {
+                        _doc.Entries.Insert(index, entry);
+                        return false;
+                    }
+
                     _activityLog?.RecordQuarantineDeleted(entry);
-                    _doc.Entries.Remove(entry);
-                    SaveManifest();
                     sharedHash = _doc.Entries.Exists(e => string.Equals(e.Sha256, entry.Sha256, StringComparison.OrdinalIgnoreCase));
+                }
+
+                // Le manifeste ne cite plus l'entrée. Un fichier chiffré qui résiste reste
+                // orphelin : aucune restauration n'est proposée, et l'entrée ne revient pas.
+                try
+                {
+                    if (File.Exists(entry.QuarantinePath))
+                        File.Delete(entry.QuarantinePath);
+                }
+                catch (Exception ex) when (!ex.IsFatal())
+                {
+                    AppLogger.Warn("QuarantineManager", $"Fichier de quarantaine orphelin ({entry.Id})", ex);
                 }
 
                 // Supprimé définitivement : la copie de sécurité du même contenu part aussi.
@@ -981,14 +995,32 @@ namespace optiSCAN.Services
         {
             try
             {
-                if (File.Exists(entry.QuarantinePath))
-                    File.Delete(entry.QuarantinePath);
+                QuarantineEntry current;
                 lock (_lock)
                 {
-                    _activityLog?.RecordThreatRestored(entry);
-                    _doc.Entries.Remove(entry);
-                    SaveManifest();
+                    var index = _doc.Entries.FindIndex(e => e.Id == entry.Id);
+                    if (index < 0) return false;
+                    current = _doc.Entries[index];
+                    _doc.Entries.RemoveAt(index);
+                    if (!TrySaveManifest())
+                    {
+                        _doc.Entries.Insert(index, current);
+                        return false;
+                    }
+
+                    _activityLog?.RecordThreatRestored(current);
                 }
+
+                try
+                {
+                    if (File.Exists(current.QuarantinePath))
+                        File.Delete(current.QuarantinePath);
+                }
+                catch (Exception ex) when (!ex.IsFatal())
+                {
+                    AppLogger.Warn("QuarantineManager", $"Fichier de quarantaine orphelin ({current.Id})", ex);
+                }
+
                 return true;
             }
             catch (Exception ex) when (!ex.IsFatal())
