@@ -632,18 +632,39 @@ namespace optiSCAN.Services
                 };
                 proc.Start();
 
-                // Lire stdout et stderr en parallèle pour éviter le deadlock pipe
-                var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
-                var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
+                try
+                {
+                    // Lire stdout et stderr en parallèle pour éviter le deadlock pipe
+                    var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
+                    var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
 
-                await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
-                await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+                    await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+                    await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
 
-                var output = await stdoutTask.ConfigureAwait(false);
-                var m = Regex.Match(output, @"(?:ClamAV\s+[\d.]+/|version\s+)(\d{4,6})");
-                return m.Success ? m.Groups[1].Value : VersionDisplayHelper.UnknownLabel;
+                    var output = await stdoutTask.ConfigureAwait(false);
+                    var m = Regex.Match(output, @"(?:ClamAV\s+[\d.]+/|version\s+)(\d{4,6})");
+                    return m.Success ? m.Groups[1].Value : VersionDisplayHelper.UnknownLabel;
+                }
+                catch (OperationCanceledException)
+                {
+                    KillVersionProbe(proc);
+                    return VersionDisplayHelper.UnknownLabel;
+                }
             }
             catch (Exception ignored) when (!ignored.IsFatal()) { return VersionDisplayHelper.UnknownLabel; }
+        }
+
+        private static void KillVersionProbe(Process proc)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                    proc.Kill(entireProcessTree: true);
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                AppLogger.Debug("FreshclamUpdater", "Arrêt de freshclam --version : " + ex.Message);
+            }
         }
 
         private bool HasUsableRootCert()

@@ -115,9 +115,15 @@ namespace optiSCAN.Services
         /// <summary>Active ou arrête la protection temps réel et persiste dans <see cref="ExclusionSettings"/>.</summary>
         public void ApplyRealtimeProtection(bool enabled)
         {
+            var previous = _exclusionSettings.Current.RealTimeEnabled;
             _exclusionSettings.Current.RealTimeEnabled = enabled;
             NoteProtectionSave(_exclusionSettings.Current.Save(), "temps réel");
-            HostPolicyStore.PushToService(_userPreferences, _exclusionSettings);
+            if (!KeepPolicyOrRollback(() =>
+                {
+                    _exclusionSettings.Current.RealTimeEnabled = previous;
+                    NoteProtectionSave(_exclusionSettings.Current.Save(), "temps réel");
+                }))
+                return;
 
             if (_userPreferences.Current.UsePlatformProtectionService
                 && PlatformProtectionBootstrap.IsRemoteProtectionActive())
@@ -188,9 +194,15 @@ namespace optiSCAN.Services
         /// <summary>Active ou arrête la surveillance des lecteurs amovibles.</summary>
         public void ApplyRemovableDriveScan(bool enabled)
         {
+            var previous = _userPreferences.Current.RemovableDriveScanEnabled;
             _userPreferences.Current.RemovableDriveScanEnabled = enabled;
             NoteProtectionSave(_userPreferences.Current.Save(), "lecteurs amovibles");
-            HostPolicyStore.PushToService(_userPreferences, _exclusionSettings);
+            if (!KeepPolicyOrRollback(() =>
+                {
+                    _userPreferences.Current.RemovableDriveScanEnabled = previous;
+                    NoteProtectionSave(_userPreferences.Current.Save(), "lecteurs amovibles");
+                }))
+                return;
             if (enabled && !ProtectionDelegatedToService()) RemovableDriveScan.Start();
             else RemovableDriveScan.Stop();
             RequestProtectionStateRefresh();
@@ -199,9 +211,16 @@ namespace optiSCAN.Services
         /// <summary>Persiste la quarantaine automatique (RTP + mode headless).</summary>
         public void ApplyAutoQuarantine(bool enabled)
         {
+            var previous = _exclusionSettings.Current.AutoQuarantineEnabled;
             _exclusionSettings.Current.AutoQuarantineEnabled = enabled;
             NoteProtectionSave(_exclusionSettings.Current.Save(), "quarantaine automatique");
-            HostPolicyStore.PushToService(_userPreferences, _exclusionSettings);
+            if (!KeepPolicyOrRollback(() =>
+                {
+                    _exclusionSettings.Current.AutoQuarantineEnabled = previous;
+                    NoteProtectionSave(_exclusionSettings.Current.Save(), "quarantaine automatique");
+                }))
+                return;
+            RequestProtectionStateRefresh();
         }
 
         public DefenderCoexistenceStatus GetDefenderCoexistenceStatus() =>
@@ -213,24 +232,56 @@ namespace optiSCAN.Services
         /// <summary>Active ou coupe les timers freshclam / règles YARA.</summary>
         public void ApplySignatureAutoUpdate(bool enabled)
         {
-            SignatureUpdatePolicy.ApplyAutoUpdateTimers(FreshclamUpdater, RulesUpdater, enabled, _userPreferences);
+            var previous = _userPreferences.Current.SignatureAutoUpdateEnabled;
             _userPreferences.Current.SignatureAutoUpdateEnabled = enabled;
             NoteProtectionSave(_userPreferences.Current.Save(), "mise à jour des signatures");
-            HostPolicyStore.PushToService(_userPreferences, _exclusionSettings);
+            if (!KeepPolicyOrRollback(() =>
+                {
+                    _userPreferences.Current.SignatureAutoUpdateEnabled = previous;
+                    NoteProtectionSave(_userPreferences.Current.Save(), "mise à jour des signatures");
+                }))
+                return;
+            SignatureUpdatePolicy.ApplyAutoUpdateTimers(FreshclamUpdater, RulesUpdater, enabled, _userPreferences);
             RequestProtectionStateRefresh();
         }
 
         /// <summary>Active ou arrête la surveillance des créations de processus.</summary>
         public void ApplyProcessMonitor(bool enabled)
         {
+            var previous = _userPreferences.Current.ProcessMonitorEnabled;
             _userPreferences.Current.ProcessMonitorEnabled = enabled;
             NoteProtectionSave(_userPreferences.Current.Save(), "surveillance des processus");
-            HostPolicyStore.PushToService(_userPreferences, _exclusionSettings);
+            if (!KeepPolicyOrRollback(() =>
+                {
+                    _userPreferences.Current.ProcessMonitorEnabled = previous;
+                    NoteProtectionSave(_userPreferences.Current.Save(), "surveillance des processus");
+                }))
+                return;
             if (enabled && _exclusionSettings.Current.RealTimeEnabled && !ProtectionDelegatedToService())
                 ProcessStartMonitor.Start();
             else
                 ProcessStartMonitor.Stop();
             RequestProtectionStateRefresh();
+        }
+
+        /// <summary>Message court quand le service n'a pas appliqué le dernier réglage.</summary>
+        public string? PolicyPushNotice { get; private set; }
+
+        private bool KeepPolicyOrRollback(Action rollback)
+        {
+            var result = HostPolicyStore.PushToService(_userPreferences, _exclusionSettings);
+            if (HostPolicyStore.CommitLocalChange(result, rollback))
+            {
+                PolicyPushNotice = null;
+                return true;
+            }
+
+            PolicyPushNotice = LocalizationService.GetString(
+                result == HostPolicyPushResult.ElevationRefused
+                    ? "Opt_PolicyElevationRefused"
+                    : "Opt_PolicyNotApplied");
+            RequestProtectionStateRefresh();
+            return false;
         }
 
         private static void NoteProtectionSave(bool saved, string setting)
@@ -272,7 +323,7 @@ namespace optiSCAN.Services
             remove => _uiEventBus.ScheduledScanRequested -= value;
         }
 
-        public bool RequestScheduledScan(Models.ScanType scanType) =>
+        public ScheduledScanOutcome RequestScheduledScan(Models.ScanType scanType) =>
             _uiEventBus.RequestScheduledScan(scanType);
 
         /// <summary>Préférences de l'hôte lancé par le service Windows, sans se relancer lui-même.</summary>

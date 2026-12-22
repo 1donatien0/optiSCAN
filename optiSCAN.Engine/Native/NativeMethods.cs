@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 
 namespace optiSCAN.Native;
@@ -48,4 +49,30 @@ internal static class NativeMethods
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     internal static extern uint GetLongPathName(string shortPath, char[] longPath, int bufferLength);
+
+    /// <summary>
+    /// Winsock pour la socket remise au conteneur clamd (<c>ClamdSocketHandoff</c>, flux du broker).
+    /// Le tampon est passé par référence au premier octet utile : le marshaleur l'épingle le temps
+    /// de l'appel, sans copie ni tableau temporaire, et un décalage dans le tableau est possible.
+    /// Les codes d'erreur se lisent par <see cref="Marshal.GetLastPInvokeError"/> (égal à WSAGetLastError).
+    /// </summary>
+    internal static class Winsock
+    {
+        internal const int SocketError = -1;
+
+        [DllImport("ws2_32.dll", EntryPoint = "send", SetLastError = true)]
+        internal static extern int Send(IntPtr socket, ref byte buffer, int length, SocketFlags flags);
+
+        [DllImport("ws2_32.dll", EntryPoint = "recv", SetLastError = true)]
+        internal static extern int Receive(IntPtr socket, ref byte buffer, int length, SocketFlags flags);
+
+        [DllImport("ws2_32.dll", EntryPoint = "WSADuplicateSocketW", SetLastError = true)]
+        internal static extern int DuplicateSocket(IntPtr socket, int targetProcessId, IntPtr protocolInfo);
+
+        [DllImport("ws2_32.dll", EntryPoint = "WSASocketW", SetLastError = true)]
+        internal static extern IntPtr CreateSocket(int addressFamily, int socketType, int protocol, IntPtr protocolInfo, uint group, uint flags);
+
+        [DllImport("ws2_32.dll", EntryPoint = "WSAStartup")]
+        internal static extern int Startup(ushort version, IntPtr data);
+    }
 }

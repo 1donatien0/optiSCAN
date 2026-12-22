@@ -322,7 +322,7 @@ namespace optiSCAN
         }
 
         private void SurDemandeScanPlanifie(object? sender, ScheduledScanRequestedEventArgs e) =>
-            e.Started = ViewModel?.RequestScheduledScanNow(e.ScanType) == true;
+            e.Outcome = ViewModel?.RequestScheduledScanNow(e.ScanType) ?? ScheduledScanOutcome.NotHandled;
 
         private void SurDemandeRafraichissementHistorique(object? sender, EventArgs e) =>
             Dispatcher.BeginInvoke(RefreshHistory, GetHistoryRefreshPriority());

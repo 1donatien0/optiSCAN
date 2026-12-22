@@ -200,11 +200,23 @@ namespace optiSCAN.Views
                     txtScheduledNextRun.Text = LocalizationService.GetString("Opt_SchedLoading");
 
                 RefreshDefenderStatus();
+                ShowPolicyPushNotice();
             }
             finally
             {
                 _suppressPreferenceEvents = false;
             }
+        }
+
+        private void ShowPolicyPushNotice()
+        {
+            if (txtPolicyPushNotice == null)
+                return;
+            var notice = _services?.PolicyPushNotice;
+            txtPolicyPushNotice.Text = notice ?? "";
+            txtPolicyPushNotice.Visibility = string.IsNullOrEmpty(notice)
+                ? Visibility.Collapsed
+                : Visibility.Visible;
         }
 
         private async System.Threading.Tasks.Task LoadScheduledTaskStateAsync()
@@ -246,7 +258,7 @@ namespace optiSCAN.Views
                 : LocalizationService.GetString("Opt_SchedActiveUnknown");
         }
 
-        private static bool IsAutoStartRegistered() => AutoStartRegistration.IsRegisteredAndRepair();
+        private static bool IsAutoStartRegistered() => AutoStartRegistration.IsRegistered();
 
         private void CheckOption_Changed(object sender, RoutedEventArgs e)
         {
@@ -265,7 +277,14 @@ namespace optiSCAN.Views
                     break;
 
                 case "AutoStart":
-                    SetAutoStart(isOn);
+                    if (!AutoStartRegistration.Set(isOn))
+                    {
+                        // État non appliqué (clé Run inaccessible, raccourci verrouillé, processus
+                        // qui n'est pas optiSCAN.exe) : la case revient à l'état réel.
+                        _suppressPreferenceEvents = true;
+                        try { cb.IsChecked = AutoStartRegistration.IsRegistered(); }
+                        finally { _suppressPreferenceEvents = false; }
+                    }
                     break;
 
                 case "AutoUpdate":
@@ -507,23 +526,24 @@ namespace optiSCAN.Views
                 if (btnScheduledRunNow != null) btnScheduledRunNow.IsEnabled = false;
                 try
                 {
-                    // L'interface est ouverte : la demande passe par le bus UI et s'exécute
-                    // dans l'instance courante. Le résultat reflète si un scan a réellement
-                    // démarré (faux si une analyse est déjà en cours ou si le mode jeu /
-                    // plein écran est actif).
-                    bool ok = Services.RequestScheduledScan(ScanType.FullScan);
-                    if (!ok)
+                    // L'interface est ouverte : la demande passe par le bus UI et s'exécute dans
+                    // l'instance courante. Le message dit ce qu'elle est devenue : démarrée, déjà
+                    // couverte par l'analyse complète en cours, ou reportée et réessayée.
+                    var outcome = Services.RequestScheduledScan(ScanType.FullScan);
+                    var (key, icon) = outcome switch
                     {
-                        System.Windows.MessageBox.Show(LocalizationService.GetString("Opt_SchedRunFailed"), LocalizationService.GetString("App_TitleShort"),
-                            MessageBoxButton.OK, MessageBoxImage.Warning);
-                        return;
-                    }
+                        ScheduledScanOutcome.Started => ("Opt_SchedRunOk", MessageBoxImage.Information),
+                        ScheduledScanOutcome.AlreadyCovered => ("Opt_SchedRunAlreadyRunning", MessageBoxImage.Information),
+                        ScheduledScanOutcome.Deferred => ("Opt_SchedRunDeferred", MessageBoxImage.Information),
+                        _ => ("Opt_SchedRunFailed", MessageBoxImage.Warning),
+                    };
                     System.Windows.MessageBox.Show(
-                        LocalizationService.GetString("Opt_SchedRunOk"),
+                        LocalizationService.GetString(key),
                         LocalizationService.GetString("App_TitleShort"),
                         MessageBoxButton.OK,
-                        MessageBoxImage.Information);
-                    await RefreshScheduledStatusAsync().ConfigureAwait(true);
+                        icon);
+                    if (outcome == ScheduledScanOutcome.Started)
+                        await RefreshScheduledStatusAsync().ConfigureAwait(true);
                 }
                 finally
                 {
@@ -536,8 +556,6 @@ namespace optiSCAN.Views
                 if (btnScheduledRunNow != null) btnScheduledRunNow.IsEnabled = true;
             }
         }
-
-        private static void SetAutoStart(bool enable) => AutoStartRegistration.Set(enable);
 
         private void BtnAddTypedExclusion_Click(object sender, RoutedEventArgs e)
         {

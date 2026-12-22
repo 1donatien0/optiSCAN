@@ -6,9 +6,8 @@ namespace optiSCAN.Services
     /// <summary>Parse les horodatages Windows Update (format WMI UTC 14 chiffres, date InstalledOn des correctifs).</summary>
     internal static class WindowsUpdateTimeParser
     {
-        // Win32_QuickFixEngineering.InstalledOn est toujours rendu en M/d/yyyy, quelle que soit la
-        // région de l'utilisateur. Pas de format jour/mois : il réintroduirait l'ambiguïté.
-        private static readonly string[] HotfixDateFormats = { "M/d/yyyy", "MM/dd/yyyy" };
+        // Formes textuelles de Win32_QuickFixEngineering.InstalledOn, indépendantes de la région.
+        private static readonly string[] HotfixDateFormats = { "M/d/yyyy", "MM/dd/yyyy", "yyyyMMdd" };
 
         public static bool TryParseWmiUtc14(string? wmiUtc, out DateTime utc)
         {
@@ -25,22 +24,58 @@ namespace optiSCAN.Services
         }
 
         /// <summary>
-        /// Parse la date locale <c>InstalledOn</c> d'un correctif WMI en respectant le format
-        /// américain quelle que soit la culture courante. Les autres formes renvoyées par Windows
-        /// (jour d'abord, FILETIME hexadécimal, chaîne vide) sont ignorées.
+        /// Parse <c>Win32_QuickFixEngineering.InstalledOn</c>. Windows rend cette valeur sous trois
+        /// formes : <c>M/d/yyyy</c> (format américain, quelle que soit la région), <c>yyyyMMdd</c>
+        /// sur certaines installations, ou un FILETIME en hexadécimal (16 chiffres, UTC). Les
+        /// deux premières sont des dates locales, le FILETIME est converti en heure locale.
+        /// Aucun format jour/mois n'est accepté : il réintroduirait l'ambiguïté (1/12 = 12 janvier).
+        /// Une date postérieure à <paramref name="nowLocal"/> d'un jour ou plus (horloge faussée,
+        /// valeur corrompue) est refusée : elle ferait passer la machine pour « à jour » indéfiniment.
         /// </summary>
-        public static bool TryParseHotfixInstalledOn(string? raw, out DateTime local)
+        public static bool TryParseHotfixInstalledOn(string? raw, out DateTime local) =>
+            TryParseHotfixInstalledOn(raw, DateTime.Now, out local);
+
+        internal static bool TryParseHotfixInstalledOn(string? raw, DateTime nowLocal, out DateTime local)
         {
             local = default;
             if (string.IsNullOrWhiteSpace(raw))
                 return false;
+            var value = raw.Trim();
 
-            return DateTime.TryParseExact(
-                raw,
-                HotfixDateFormats,
-                CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeLocal,
-                out local);
+            if (!TryParseHotfixValue(value, out local))
+                return false;
+
+            if (local.Year < 1990 || local > nowLocal.AddDays(1))
+            {
+                local = default;
+                return false;
+            }
+            return true;
+        }
+
+        private static bool TryParseHotfixValue(string value, out DateTime local)
+        {
+            if (DateTime.TryParseExact(value, HotfixDateFormats, CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeLocal, out local))
+                return true;
+
+            if (value.Length == 16
+                && long.TryParse(value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var fileTime)
+                && fileTime > 0)
+            {
+                try
+                {
+                    local = DateTime.FromFileTimeUtc(fileTime).ToLocalTime();
+                    return true;
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    // FILETIME hors de la plage de DateTime : valeur ignorée.
+                }
+            }
+
+            local = default;
+            return false;
         }
 
         /// <summary>
