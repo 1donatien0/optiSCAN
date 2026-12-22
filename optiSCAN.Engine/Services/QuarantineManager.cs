@@ -345,9 +345,19 @@ namespace optiSCAN.Services
 
                     if (source.ParentWrite == SafePathDelete.ParentWriteDecision.PrivilegedOnly)
                     {
-                        AppLogger.Warn("QuarantineManager",
-                            "Quarantaine refusée, emplacement réservé à SYSTEM, aux Administrateurs et à TrustedInstaller, fichier laissé en place : " + threat.FilePath);
-                        return false;
+                        if (source.FileWrite == SafePathDelete.ParentWriteDecision.DaclUnreadable)
+                        {
+                            AppLogger.Warn("QuarantineManager",
+                                "DACL du fichier illisible, quarantaine refusée : " + threat.FilePath);
+                            return false;
+                        }
+
+                        if (source.FileWrite == SafePathDelete.ParentWriteDecision.PrivilegedOnly)
+                        {
+                            AppLogger.Warn("QuarantineManager",
+                                "Quarantaine refusée, emplacement réservé à SYSTEM, aux Administrateurs et à TrustedInstaller, fichier laissé en place : " + threat.FilePath);
+                            return false;
+                        }
                     }
                 }
 
