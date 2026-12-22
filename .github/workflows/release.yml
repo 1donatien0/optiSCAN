@@ -17,7 +17,6 @@ name: Release — Build, sign (SignPath) & draft
 on:
   push:
     tags: [ 'v*.*.*' ]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -50,7 +49,10 @@ jobs:
           [xml]$props = Get-Content Directory.Build.props
           $version = [string]($props.Project.PropertyGroup.Version | Select-Object -First 1)
           if ([string]::IsNullOrWhiteSpace($version)) { throw 'Version absente de Directory.Build.props.' }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+          if ($env:GITHUB_REF_TYPE -ne 'tag') {
+            throw "La release ne part que d'un tag vX.Y.Z, pas de $env:GITHUB_REF_NAME."
+          }
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
             throw "Le tag $env:GITHUB_REF_NAME ne correspond pas à la version $version."
           }
           "version=$version" >> $env:GITHUB_OUTPUT
