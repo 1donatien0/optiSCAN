@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Text;
-using System.Text.Json;
 
 namespace optiSCAN.Platform;
 
@@ -14,12 +13,39 @@ public static class ProtectionPipeJsonFraming
     /// des octets reçus (profondeur, chaînes, échappements), en un seul passage : l'ancienne
     /// lecture ré-analysait tout le tampon à chaque bloc, soit jusqu'à 128 analyses d'un message
     /// de 1 Mo envoyé par n'importe quel compte (audit A10). Le format sur le fil ne change pas.
+    /// Une valeur racine qui n'est ni un objet ni un tableau est refusée sans analyse. Les octets
+    /// reçus après la fermeture sont ignorés. Un message incomplet, y compris à la limite de
+    /// taille, rend une chaîne vide.
     /// </summary>
-    public static async Task<string> ReadJsonPayloadAsync(Stream stream, CancellationToken ct, int maxBytes = DefaultMaxBytes)
+    public static Task<string> ReadJsonPayloadAsync(Stream stream, CancellationToken ct, int maxBytes = DefaultMaxBytes) =>
+        ReadJsonPayloadAsync(stream, ReadOnlyMemory<byte>.Empty, ct, maxBytes);
+
+    /// <summary>
+    /// Même lecture, en reprenant un premier bloc déjà reçu. Le scanner continue sur ces
+    /// octets : le début du message n'est pas relu, et un objet déjà complet est rendu sans
+    /// attendre la suite.
+    /// </summary>
+    public static async Task<string> ReadJsonPayloadAsync(
+        Stream stream,
+        ReadOnlyMemory<byte> alreadyRead,
+        CancellationToken ct,
+        int maxBytes = DefaultMaxBytes)
     {
         using var ms = new MemoryStream();
         var buf = new byte[8192];
         var scanner = new JsonEndScanner();
+
+        if (!alreadyRead.IsEmpty)
+        {
+            var take = Math.Min(alreadyRead.Length, maxBytes);
+            ms.Write(alreadyRead.Span[..take]);
+            var first = scanner.Feed(alreadyRead.Span[..take]);
+            if (first == JsonEndScanner.State.Complete)
+                return Encoding.UTF8.GetString(ms.GetBuffer(), 0, scanner.EndIndex + 1);
+
+            if (first == JsonEndScanner.State.Scalar)
+                return string.Empty;
+        }
 
         while (ms.Length < maxBytes)
         {
@@ -29,37 +55,22 @@ public static class ProtectionPipeJsonFraming
             if (read <= 0)
                 break;
 
+            var before = (int)ms.Length;
             ms.Write(buf, 0, read);
             var state = scanner.Feed(buf.AsSpan(0, read));
             if (state == JsonEndScanner.State.Complete)
-                return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-
-            // Valeur racine qui n'est ni un objet ni un tableau : repli sur l'analyse complète.
-            if (state == JsonEndScanner.State.Scalar)
             {
-                var text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-                if (IsCompleteJson(text))
-                    return text;
+                var end = before + scanner.EndIndex + 1;
+                return Encoding.UTF8.GetString(ms.GetBuffer(), 0, end);
             }
+
+            // Le protocole n'envoie que des objets. Une autre racine est refusée tout de suite,
+            // sans ré-analyser le tampon à chaque bloc.
+            if (state == JsonEndScanner.State.Scalar)
+                return string.Empty;
         }
 
-        return Encoding.UTF8.GetString(ms.ToArray());
-    }
-
-    private static bool IsCompleteJson(string text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-            return false;
-
-        try
-        {
-            using var _ = JsonDocument.Parse(text);
-            return true;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
+        return string.Empty;
     }
 
     /// <summary>
@@ -78,6 +89,9 @@ public static class ProtectionPipeJsonFraming
         private bool _scalar;
         private bool _complete;
 
+        /// <summary>Index, dans le dernier bloc, de l'octet qui ferme la valeur racine.</summary>
+        internal int EndIndex { get; private set; } = -1;
+
         internal State Feed(ReadOnlySpan<byte> data)
         {
             if (_scalar)
@@ -85,8 +99,9 @@ public static class ProtectionPipeJsonFraming
             if (_complete)
                 return State.Complete;
 
-            foreach (var b in data)
+            for (var i = 0; i < data.Length; i++)
             {
+                var b = data[i];
                 if (!_started)
                 {
                     if (b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n' or 0xEF or 0xBB or 0xBF)
@@ -127,6 +142,7 @@ public static class ProtectionPipeJsonFraming
                         if (--_depth == 0)
                         {
                             _complete = true;
+                            EndIndex = i;
                             return State.Complete;
                         }
                         break;

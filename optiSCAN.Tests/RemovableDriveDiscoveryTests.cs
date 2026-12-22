@@ -29,6 +29,58 @@ public class RemovableDriveDiscoveryTests
     }
 
     [Fact]
+    public void ReconcileKnownRoots_claims_a_root_again_after_it_disappears()
+    {
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"E:\" };
+
+        var gone = RemovableDriveDiscovery.ReconcileKnownRoots(Array.Empty<string>(), known);
+        Assert.Empty(gone);
+        Assert.Empty(known);
+
+        var back = RemovableDriveDiscovery.ReconcileKnownRoots([@"E:\"], known);
+        Assert.Equal([@"E:\"], back);
+        foreach (var root in back)
+            known.Add(root);
+
+        var again = RemovableDriveDiscovery.ReconcileKnownRoots([@"E:\"], known);
+        Assert.Empty(again);
+        Assert.Contains(@"E:\", known);
+    }
+
+    [Fact]
+    public void ReconcileKnownRoots_claims_a_new_letter_once()
+    {
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"E:\" };
+        var claimed = RemovableDriveDiscovery.ReconcileKnownRoots([@"E:\", @"F:\"], known);
+        Assert.Equal([@"F:\"], claimed);
+        foreach (var root in claimed)
+            known.Add(root);
+
+        Assert.Empty(RemovableDriveDiscovery.ReconcileKnownRoots([@"E:\", @"F:\"], known));
+    }
+
+    [Fact]
+    public void ReconcileKnownRoots_does_not_claim_a_root_that_stays_present()
+    {
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"E:\" };
+        Assert.Empty(RemovableDriveDiscovery.ReconcileKnownRoots([@"E:\"], known));
+        Assert.Empty(RemovableDriveDiscovery.ReconcileKnownRoots([@"E:\"], known));
+        Assert.Contains(@"E:\", known);
+    }
+
+    [Fact]
+    public void ReconcileKnownRoots_matches_letters_without_regard_to_case()
+    {
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"e:\" };
+        Assert.Empty(RemovableDriveDiscovery.ReconcileKnownRoots([@"E:\"], known));
+        Assert.Contains(@"e:\", known);
+
+        var sensitive = new HashSet<string>(StringComparer.Ordinal) { @"e:\" };
+        Assert.Empty(RemovableDriveDiscovery.ReconcileKnownRoots([@"E:\"], sensitive));
+        Assert.Contains(@"e:\", sensitive);
+    }
+
+    [Fact]
     public void CollectRiskyFiles_skips_non_executable_extensions()
     {
         var dir = Path.Combine(Path.GetTempPath(), "optiscan_usb_risky_" + Guid.NewGuid().ToString("N"));
