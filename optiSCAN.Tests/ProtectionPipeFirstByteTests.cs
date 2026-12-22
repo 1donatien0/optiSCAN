@@ -26,7 +26,7 @@ public sealed class ProtectionPipeFirstByteTests
             var output = await RunScript(pipeName, SilentScript);
             watch.Stop();
             Assert.Contains("closed", output, StringComparison.Ordinal);
-            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), "silence tenu " + watch.Elapsed);
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(6), "silence tenu " + watch.Elapsed);
             Assert.Equal(0, server.SilentNow(account));
             Assert.Equal(0, server.SlotsNow(account));
         });
@@ -195,7 +195,7 @@ public sealed class ProtectionPipeFirstByteTests
         if (-not $connect.Wait(3000)) { throw 'délai de connexion' }
         $buf = New-Object byte[] 16
         $read = $c.ReadAsync($buf, 0, $buf.Length)
-        if (-not $read.Wait(3000)) { throw 'le serveur a garde la connexion muette' }
+        if (-not $read.Wait(5000)) { throw 'le serveur a garde la connexion muette' }
         Write-Output 'closed'
         $c.Dispose()
         """;

@@ -63,7 +63,7 @@ public sealed class ProtectionPipeServer : IDisposable
     internal const int SilentConnectionsPerAccount = 4;
 
     /// <summary>Délai pour le premier JSON d'une connexion muette ou en surnombre.</summary>
-    internal static readonly TimeSpan SilentFirstByteTimeout = TimeSpan.FromMilliseconds(200);
+    internal static readonly TimeSpan SilentFirstByteTimeout = TimeSpan.FromSeconds(1);
 
     /// <summary>Fenêtre pendant laquelle un compte reste limité après une rafale de connexions muettes.</summary>
     internal static readonly TimeSpan SilentSaturationCooldown = TimeSpan.FromSeconds(5);
@@ -276,7 +276,7 @@ public sealed class ProtectionPipeServer : IDisposable
     }
 
     /// <summary>
-    /// Compte extérieur à l'hôte. Quatre connexions muettes au plus, 200 ms pour le premier
+    /// Compte extérieur à l'hôte. Quatre connexions muettes au plus, 1 s pour le premier
     /// octet. Dès ce premier octet, la connexion quitte la place muette et prend une place
     /// d'analyse ; le reste du message dispose alors du délai de lecture habituel.
     /// Au-delà, un <c>scan_buffer</c> de ce compte est bloqué. La boucle d'écoute n'attend
@@ -316,7 +316,7 @@ public sealed class ProtectionPipeServer : IDisposable
 
             if (firstCount <= 0)
             {
-                // Aucun octet dans les 200 ms. Si le compte est déjà saturé,
+                // Aucun octet dans la seconde. Si le compte est déjà saturé,
                 // répondre quand même : fermer sans octet faisait échouer le scan lent
                 // (n=0, pas de AMSI.RateLimit) sur un runner chargé.
                 if (overflow || AccountIsSaturated(account))
@@ -333,7 +333,7 @@ public sealed class ProtectionPipeServer : IDisposable
             {
                 // L'opération n'est pas encore connue. Un compte saturé reçoit le même
                 // verdict de limite que pour un scan_buffer, comme lorsque la lecture
-                // entière tenait dans les 200 ms.
+                // entière tenait dans la seconde.
                 if (saturated)
                     NoteAccountSaturated(account);
                 var refused = saturated
