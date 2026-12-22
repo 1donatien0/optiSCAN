@@ -34,7 +34,6 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
     UNREFERENCED_PARAMETER(RegistryPath);
 
     const FLT_OPERATION_REGISTRATION callbacks[] = {
-        { IRP_MJ_CREATE, 0, NULL, NULL, NULL, NULL, NULL, NULL },
         { IRP_MJ_OPERATION_END }
     };
 
@@ -48,7 +47,19 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
     };
 
-    return FltRegisterFilter(DriverObject, &registration, &g_OptiscanFilter);
+    NTSTATUS status = FltRegisterFilter(DriverObject, &registration, &g_OptiscanFilter);
+    if (!NT_SUCCESS(status))
+        return status;
+
+    status = FltStartFiltering(g_OptiscanFilter);
+    if (!NT_SUCCESS(status))
+    {
+        FltUnregisterFilter(g_OptiscanFilter);
+        g_OptiscanFilter = NULL;
+        return status;
+    }
+
+    return STATUS_SUCCESS;
 }
 
 #endif /* OPTISCAN_MINIFILTER_BUILD */
