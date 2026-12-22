@@ -182,6 +182,76 @@ public sealed class QuarantineManagerSecurityTests
         });
     }
 
+    [Theory]
+    [InlineData(FileSystemRights.WriteData)]
+    [InlineData(FileSystemRights.AppendData)]
+    [InlineData(FileSystemRights.ChangePermissions)]
+    public void Privileged_parent_quarantines_a_file_a_standard_account_can_write(FileSystemRights right)
+    {
+        AssertFileDaclCase(
+            file =>
+            {
+                file.AddAccessRule(Allow(WindowsIdentity.GetCurrent().User!, right));
+            },
+            expectQuarantine: true);
+    }
+
+    [Fact]
+    public void Privileged_parent_quarantines_a_file_whose_owner_keeps_implicit_write_dac()
+    {
+        AssertFileDaclCase(_ => { }, expectQuarantine: true, suppressFileOwner: false);
+    }
+
+    [Fact]
+    public void Privileged_parent_leaves_a_file_whose_owner_rights_are_read_only()
+    {
+        AssertFileDaclCase(_ => { }, expectQuarantine: false, suppressFileOwner: true);
+    }
+
+    [Fact]
+    public void Unreadable_file_dacl_leaves_the_file_when_the_parent_is_privileged()
+    {
+        SafePathDelete.ForceUnreadableFileDacl = true;
+        try
+        {
+            AssertFileDaclCase(_ => { }, expectQuarantine: false, suppressFileOwner: true, expectLog: "DACL du fichier illisible, quarantaine refusée");
+        }
+        finally
+        {
+            SafePathDelete.ForceUnreadableFileDacl = false;
+        }
+    }
+
+    [Fact]
+    public void Unreadable_file_dacl_does_not_block_quarantine_when_the_parent_is_writable()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_filedacl_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var sample = Path.Combine(root, "sample.bin");
+        SafePathDelete.ForceUnreadableFileDacl = true;
+        try
+        {
+            File.WriteAllBytes(sample, [5, 5, 5, 5]);
+            var qm = new QuarantineManager(Path.Combine(root, "q"));
+            var threat = new ThreatInfo
+            {
+                FilePath = sample,
+                VirusName = "UnitTest.FileDacl",
+                FileSize = 4,
+                DetectedAt = DateTime.UtcNow,
+                Status = ThreatStatus.Detected,
+            };
+            Assert.True(qm.Quarantine(threat, default, null, ProcessTrust.System));
+            Assert.False(File.Exists(sample));
+            Assert.Equal(ThreatStatus.Quarantined, threat.Status);
+        }
+        finally
+        {
+            SafePathDelete.ForceUnreadableFileDacl = false;
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
     [Fact]
     public void Unreadable_parent_dacl_leaves_the_file_and_is_logged()
     {
@@ -215,6 +285,74 @@ public sealed class QuarantineManagerSecurityTests
         finally
         {
             SafePathDelete.ForceUnreadableParentDacl = false;
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    private static void AssertFileDaclCase(
+        Action<FileSecurity> configureFile,
+        bool expectQuarantine,
+        bool suppressFileOwner = false,
+        string? expectLog = null)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optiscan_ut_fileacl_" + Guid.NewGuid().ToString("N"));
+        var dir = Path.Combine(root, "folder");
+        Directory.CreateDirectory(dir);
+        var sample = Path.Combine(dir, "sample.bin");
+        try
+        {
+            File.WriteAllBytes(sample, [6, 6, 6, 6]);
+            var file = new FileInfo(sample).GetAccessControl();
+            file.SetAccessRuleProtection(true, false);
+            foreach (FileSystemAccessRule rule in file.GetAccessRules(true, false, typeof(SecurityIdentifier)))
+                file.RemoveAccessRuleSpecific(rule);
+            file.AddAccessRule(Allow(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl));
+            file.AddAccessRule(Allow(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl));
+            file.AddAccessRule(Allow(
+                WindowsIdentity.GetCurrent().User!,
+                FileSystemRights.Read | FileSystemRights.Delete | FileSystemRights.ReadPermissions));
+            if (suppressFileOwner)
+                file.AddAccessRule(Allow(new SecurityIdentifier("S-1-3-4"), FileSystemRights.ReadAndExecute | FileSystemRights.ReadPermissions));
+            configureFile(file);
+            new FileInfo(sample).SetAccessControl(file);
+            new DirectoryInfo(dir).SetAccessControl(ClosedParent(dir, suppressOwner: true));
+
+            var qm = new QuarantineManager(Path.Combine(root, "q"));
+            var threat = new ThreatInfo
+            {
+                FilePath = sample,
+                VirusName = "UnitTest.FileAcl",
+                FileSize = 4,
+                DetectedAt = DateTime.UtcNow,
+                Status = ThreatStatus.Detected,
+            };
+            var quarantined = qm.Quarantine(threat, default, null, ProcessTrust.System);
+            if (expectQuarantine)
+            {
+                Assert.True(quarantined);
+                Assert.False(File.Exists(sample));
+                Assert.Equal(ThreatStatus.Quarantined, threat.Status);
+            }
+            else
+            {
+                Assert.False(quarantined);
+                Assert.True(File.Exists(sample));
+                Assert.Equal(ThreatStatus.Detected, threat.Status);
+                Assert.Empty(qm.GetEntries());
+            }
+
+            if (expectLog != null)
+            {
+                var log = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "optiSCAN", "Logs", "optiscan-" + DateTime.Now.ToString("yyyy-MM-dd") + ".log");
+                var written = File.ReadAllText(log);
+                Assert.Contains(expectLog, written);
+                Assert.Contains(Path.GetFileName(sample), written);
+            }
+        }
+        finally
+        {
             try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
         }
     }
