@@ -120,7 +120,8 @@ internal static partial class ClamdIsolation
         IntPtr containerSid,
         IReadOnlyList<IntPtr> capabilitySids,
         (IntPtr Output, IntPtr Error)? stdio,
-        IntPtr ownJob)
+        IntPtr ownJob,
+        IntPtr environment = default)
     {
         var capArray = IntPtr.Zero;
         var capStruct = IntPtr.Zero;
@@ -198,8 +199,8 @@ internal static partial class ClamdIsolation
                     IntPtr.Zero,
                     stdio.HasValue,
                     // Suspendu : rattaché à l'objet job avant d'exécuter la moindre instruction.
-                    ExtendedStartupInfoPresent | CreateNoWindow | CreateSuspended,
-                    IntPtr.Zero,
+                    ExtendedStartupInfoPresent | CreateNoWindow | CreateSuspended | (environment != IntPtr.Zero ? 0x00000400u : 0u),
+                    environment,
                     workingDirectory,
                     ref startup,
                     out var info))
@@ -433,45 +434,49 @@ internal static partial class ClamdIsolation
 
     internal static bool TryGrant(string directory, bool readOnly)
     {
+        if (!TryGetContainerSid(out var sidPtr))
+            return false;
+        try
+        {
+            return TryGrant(directory, readOnly, new SecurityIdentifier(sidPtr));
+        }
+        finally
+        {
+            FreeSid(sidPtr);
+        }
+    }
+
+    internal static bool TryGrant(string directory, bool readOnly, SecurityIdentifier sid)
+    {
         try
         {
             if (!AcceptsGrantTarget(directory))
                 return false;
-            if (!TryGetContainerSid(out var sidPtr))
-                return false;
-            try
+            var rights = readOnly
+                ? FileSystemRights.ReadAndExecute
+                : FileSystemRights.Modify | FileSystemRights.DeleteSubdirectoriesAndFiles;
+            var info = new DirectoryInfo(directory);
+            var security = info.GetAccessControl();
+            // Une lecture seule retire l'écriture déjà accordée : un ancien démarrage
+            // avait donné Modify sur la base de signatures.
+            var changed = readOnly && RemoveWriteAllowRules(security, sid);
+            if (!HasInheritableAce(security, sid, rights))
             {
-                var sid = new SecurityIdentifier(sidPtr);
-                var rights = readOnly
-                    ? FileSystemRights.ReadAndExecute
-                    : FileSystemRights.Modify | FileSystemRights.DeleteSubdirectoriesAndFiles;
-                var info = new DirectoryInfo(directory);
-                var security = info.GetAccessControl();
-                // Une lecture seule retire l'écriture déjà accordée : un ancien démarrage
-                // avait donné Modify sur la base de signatures.
-                var changed = readOnly && RemoveWriteAllowRules(security, sid);
-                if (!HasInheritableAce(security, sid, rights))
-                {
-                    // Écrire la DACL d'un dossier repropage l'héritage à tout son contenu :
-                    // seulement sur nos propres dossiers, et une seule fois.
-                    security.AddAccessRule(new FileSystemAccessRule(
-                        sid,
-                        rights,
-                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                        PropagationFlags.None,
-                        AccessControlType.Allow));
-                    changed = true;
-                }
+                // Écrire la DACL d'un dossier repropage l'héritage à tout son contenu :
+                // seulement sur nos propres dossiers, et une seule fois.
+                security.AddAccessRule(new FileSystemAccessRule(
+                    sid,
+                    rights,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None,
+                    AccessControlType.Allow));
+                changed = true;
+            }
 
-                if (!changed)
-                    return true;
-                info.SetAccessControl(security);
+            if (!changed)
                 return true;
-            }
-            finally
-            {
-                FreeSid(sidPtr);
-            }
+            info.SetAccessControl(security);
+            return true;
         }
         catch (Exception ex) when (!ex.IsFatal())
         {
