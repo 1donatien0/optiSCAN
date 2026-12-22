@@ -199,7 +199,11 @@ public sealed class QuarantineManagerSecurityTests
     [Fact]
     public void Privileged_parent_quarantines_a_file_whose_owner_keeps_implicit_write_dac()
     {
-        AssertFileDaclCase(_ => { }, expectQuarantine: true, suppressFileOwner: false);
+        // Un jeton élevé crée le fichier au nom des Administrateurs.
+        AssertFileDaclCase(
+            file => file.SetOwner(WindowsIdentity.GetCurrent().User!),
+            expectQuarantine: true,
+            suppressFileOwner: false);
     }
 
     [Fact]
