@@ -347,7 +347,7 @@ Dossiers attendus à côté de `optiSCAN.exe` (publish ou debug) :
 |---|---|
 | `clamav/x64/` (ou `x86/`) | `clamscan.exe`, `freshclam.exe` recommandé |
 | `yara/` | `yara64.exe`, `yarac64.exe` (ou `32` en processus x86) |
-| `rules/` | Fichiers `.yar` (optionnels au publish ; l'updater n'accepte que la release YARA-Forge épinglée dans le code) |
+| `rules/` | Fichiers `.yar` (optionnels au publish ; l'updater accepte la release YARA-Forge épinglée, ou celle d'un manifeste signé) |
 
 ### 3.3 Première mise à jour des signatures
 
@@ -454,7 +454,7 @@ La **version 2** ajoute aussi : note de **posture sécurité** (Accueil), **rép
 
 **Manuel** — `BtnManualUpdateSignatures_Click` enchaîne `FreshclamUpdater.UpdateAsync()` puis `YaraForgeUpdater.UpdateAsync()` (journal dans l’onglet Signatures).
 
-**Automatique** — À l’instanciation de `ServiceContainer.Default`, les minuteries sont armées : **ClamAV toutes les 4 h**, **revérification du paquet YARA-Forge approuvé toutes les 24 h**. La case **Mise à jour automatique des signatures** dans **Options** coupe ou réactive **les deux** services (`DisableAutoUpdate` / `EnableAutoUpdate`). Pour YARA-Forge, l'updater n'accepte que l'asset `yara-forge-rules-core.zip` de la release `20261026`, avec la taille et le SHA-256 approuvés localement ; l'URL et le digest de l'API GitHub doivent correspondre aussi. L'updater interroge cette release par son tag (`releases/tags/20261026`), jamais « latest » : une publication plus récente n'est pas installée tant qu'une mise à jour optiSCAN n'approuve pas son empreinte, et ne provoque plus d'erreur « vérification d'intégrité » (c'était le cas avant le 29 octobre 2026, dès que YARA-Forge publiait une nouvelle version).
+**Automatique** — À l’instanciation de `ServiceContainer.Default`, les minuteries sont armées : **ClamAV toutes les 4 h**, **revérification du paquet YARA-Forge approuvé toutes les 24 h**. La case **Mise à jour automatique des signatures** dans **Options** coupe ou réactive **les deux** services (`DisableAutoUpdate` / `EnableAutoUpdate`). Pour YARA-Forge, l'updater accepte l'asset `yara-forge-rules-core.zip` de la release `20261026`, avec la taille et le SHA-256 approuvés localement, ou une release plus récente nommée par un manifeste signé. Le manifeste est téléchargé depuis une URL HTTPS fixe, vérifié avec la clé publique ECDSA P-256 du binaire, puis relu et revérifié à chaque lecture. Il indique la version de format, un numéro de séquence croissant, une date d'expiration, le tag, le nom de l'asset, la taille et le SHA-256. La clé privée reste hors du dépôt et hors de la CI ; une seconde clé publique peut être acceptée pendant une rotation. Sans manifeste valide, seule la release épinglée est installée. L'updater interroge la release approuvée par son tag, jamais « latest ».
 
 ### 4.7 Système d'exclusions
 

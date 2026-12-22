@@ -28,6 +28,9 @@ namespace optiSCAN.Services
 
         private const string ApiUrl = YaraForgePackageIntegrity.TrustedReleaseApiUrl;
         private const string PackageName = "yara-forge-rules-core.zip";
+        private const string ManifestFileName = ".optiscan-yara-manifest.json";
+        private const string ManifestSignatureFileName = ".optiscan-yara-manifest.sig";
+        private const string ManifestSequenceFileName = ".optiscan-yara-manifest-seq";
 
         private readonly string _rulesDirectory;
         private readonly string _compiledRulesPath;
@@ -109,6 +112,93 @@ namespace optiSCAN.Services
             catch (Exception ex) when (!ex.IsFatal())
             {
                 AppLogger.Warn("YaraForgeUpdater", "LoadPersistedMeta", ex);
+            }
+        }
+
+        private async Task<YaraForgeApprovedPackage> ResolveApprovedPackageAsync(CancellationToken token)
+        {
+            var lastSequence = ReadAcceptedSequence();
+            try
+            {
+                var manifest = await DownloadBoundedAsync(YaraForgeManifest.ManifestUrl, token).ConfigureAwait(false);
+                var signature = await DownloadBoundedAsync(YaraForgeManifest.SignatureUrl, token).ConfigureAwait(false);
+                if (YaraForgeManifest.TryAccept(
+                        manifest, signature, lastSequence, sequenceMustIncrease: true, LastVersion, DateTime.UtcNow, out var downloaded)
+                    && downloaded != null)
+                {
+                    PersistAcceptedManifest(manifest, signature, downloaded.Sequence);
+                    return downloaded;
+                }
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                AppLogger.Debug("YaraForgeUpdater", "Manifeste YARA injoignable : " + ex.Message);
+            }
+
+            if (TryReadStoredManifest(lastSequence, out var stored) && stored != null)
+                return stored;
+
+            return YaraForgeManifest.PinnedPackage();
+        }
+
+        private async Task<byte[]> DownloadBoundedAsync(string url, CancellationToken token)
+        {
+            if (!YaraForgeManifest.IsAllowedManifestUrl(url))
+                throw new InvalidOperationException("URL de manifeste refusée");
+            using var response = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            await using var body = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            return await YaraForgePackageIntegrity.ReadBoundedAsync(body, 64 * 1024, token).ConfigureAwait(false);
+        }
+
+        private bool TryReadStoredManifest(long lastSequence, out YaraForgeApprovedPackage? package)
+        {
+            package = null;
+            try
+            {
+                var manifestPath = Path.Combine(_rulesDirectory, ManifestFileName);
+                var signaturePath = Path.Combine(_rulesDirectory, ManifestSignatureFileName);
+                if (!File.Exists(manifestPath) || !File.Exists(signaturePath))
+                    return false;
+                var manifest = File.ReadAllBytes(manifestPath);
+                var signature = File.ReadAllBytes(signaturePath);
+                return YaraForgeManifest.TryAccept(
+                    manifest, signature, lastSequence, sequenceMustIncrease: false, LastVersion, DateTime.UtcNow, out package);
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                AppLogger.Debug("YaraForgeUpdater", "Manifeste YARA local illisible : " + ex.Message);
+                return false;
+            }
+        }
+
+        private long ReadAcceptedSequence()
+        {
+            try
+            {
+                var path = Path.Combine(_rulesDirectory, ManifestSequenceFileName);
+                if (!File.Exists(path))
+                    return 0;
+                return long.TryParse(File.ReadAllText(path).Trim(), out var sequence) && sequence > 0 ? sequence : 0;
+            }
+            catch (Exception ignored) when (!ignored.IsFatal())
+            {
+                return 0;
+            }
+        }
+
+        private void PersistAcceptedManifest(byte[] manifest, byte[] signature, long sequence)
+        {
+            try
+            {
+                Directory.CreateDirectory(_rulesDirectory);
+                File.WriteAllBytes(Path.Combine(_rulesDirectory, ManifestFileName), manifest);
+                File.WriteAllBytes(Path.Combine(_rulesDirectory, ManifestSignatureFileName), signature);
+                File.WriteAllText(Path.Combine(_rulesDirectory, ManifestSequenceFileName), sequence.ToString());
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                AppLogger.Warn("YaraForgeUpdater", "Manifeste YARA non enregistré", ex);
             }
         }
 
@@ -203,13 +293,18 @@ namespace optiSCAN.Services
 
             try
             {
-                // ── 1. Récupération de la dernière version ─────────────────────
+                // ── 1. Manifeste signé, sinon le paquet épinglé dans le binaire ─
                 Report(progress, LocalizationService.GetString("SigUpd_VerifyingRules"));
+
+                var approved = await ResolveApprovedPackageAsync(token).ConfigureAwait(false);
+                var releaseApiUrl = approved.Sequence == 0
+                    ? ApiUrl
+                    : "https://api.github.com/repos/YARAHQ/yara-forge/releases/tags/" + approved.Tag;
 
                 string releaseJson;
                 try
                 {
-                    releaseJson = await _http.GetStringAsync(ApiUrl, token);
+                    releaseJson = await _http.GetStringAsync(releaseApiUrl, token);
                 }
                 catch (Exception ex) when (!ex.IsFatal())
                 {
@@ -259,9 +354,9 @@ namespace optiSCAN.Services
                 }
 
                 // Release, asset, taille et SHA-256 doivent tous correspondre à l'allowlist locale.
-                if (!YaraForgePackageIntegrity.TryGetTrustedExpectedDigest(
-                        tagName, PackageName, packageAsset, out var expectedSize, out var expectedSha256)
-                    || !YaraForgePackageIntegrity.IsAllowedDownloadUrl(downloadUrl, tagName, PackageName))
+                if (!YaraForgePackageIntegrity.TryGetApprovedDigest(
+                        approved, tagName, PackageName, packageAsset, out var expectedSize, out var expectedSha256)
+                    || !YaraForgePackageIntegrity.IsAllowedDownloadUrl(downloadUrl, tagName, PackageName, approved.Tag))
                 {
                     result.Success = false;
                     result.Message = LocalizationService.GetString("YaraForge_IntegrityError");

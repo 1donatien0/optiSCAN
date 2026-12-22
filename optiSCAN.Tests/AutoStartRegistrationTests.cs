@@ -196,6 +196,33 @@ public sealed class AutoStartRegistrationTests
     public void ShouldRepairRegistration_returns_false_for_missing_value() =>
         Assert.False(AutoStartRegistration.ShouldRepairRegistration(null, CurrentExe));
 
+    [Theory]
+    [InlineData(@"C:\Program Files\optiSCAN\optiSCAN.exe", true)]
+    [InlineData(@"D:\Portable\OPTISCAN.EXE", true)]
+    [InlineData(@"C:\Program Files\dotnet\dotnet.exe", false)]
+    [InlineData(@"C:\Program Files\optiSCAN\optiSCAN.dll", false)]
+    [InlineData(null, false)]
+    public void Only_optiSCAN_exe_is_written_to_Run(string? processPath, bool written)
+    {
+        var command = AutoStartRegistration.CommandLineFor(processPath);
+        Assert.Equal(written, command is not null);
+        if (written)
+            Assert.Equal($"\"{processPath}\"", command);
+    }
+
+    [Theory]
+    [InlineData("\"C:\\Program Files\\optiSCAN\\optiSCAN.exe\" --minimized", @"C:\Program Files\optiSCAN\optiSCAN.exe")]
+    [InlineData(@"C:\Program Files\optiSCAN\optiSCAN.exe --minimized", @"C:\Program Files\optiSCAN\optiSCAN.exe")]
+    [InlineData(@"C:\Tools\my.exe.backup\optiSCAN.exe", @"C:\Tools\my.exe.backup\optiSCAN.exe")]
+    [InlineData("\"C:\\unterminated", @"C:\unterminated")]
+    public void ExtractRegisteredPath_drops_arguments(string value, string expected) =>
+        Assert.Equal(expected, AutoStartRegistration.ExtractRegisteredPath(value));
+
+    [Fact]
+    public void IsUpToDate_ignores_surrounding_spaces() =>
+        Assert.True(AutoStartRegistration.IsUpToDate(
+            "  " + AutoStartRegistration.BuildCommandLine(CurrentExe) + " ", CurrentExe));
+
     private static string CreateTempExecutable()
     {
         var path = Path.Combine(Path.GetTempPath(), $"optiSCAN_Test_{Guid.NewGuid():N}.exe");

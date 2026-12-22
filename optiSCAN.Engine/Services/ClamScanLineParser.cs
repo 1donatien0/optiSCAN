@@ -18,6 +18,8 @@ namespace optiSCAN.Services
             new(@"^(?<path>.+):\s+(?<verdict>OK|FOUND|Empty file|Excluded|Symbolic link)\s*$",
                 RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+        private static readonly IExclusionSettingsAccessor DefaultExclusions = new DefaultExclusionSettingsAccessor();
+
         private static readonly Regex StatsRegex =
             new(@"^([\w\s]+):\s+([\d.]+)", RegexOptions.Compiled);
 
@@ -43,9 +45,12 @@ namespace optiSCAN.Services
                 var filePath = infectedMatch.Groups[1].Value.Trim();
                 var virusName = infectedMatch.Groups[2].Value.Trim();
 
-                if ((exclusions ?? new DefaultExclusionSettingsAccessor()).Current.IsFileExcluded(filePath))
+                // Un fichier détecté a bien été analysé : il compte dans « fichiers analysés »
+                // dès sa ligne FOUND, exclu ou non. Le résumé final de clamscan reste la valeur
+                // de référence (ParseStats) ; clamd n'en produit pas.
+                result.FilesScanned++;
+                if ((exclusions ?? DefaultExclusions).Current.IsFileExcluded(filePath))
                 {
-                    result.FilesScanned++;
                     result.SuppressedDetections++;
                     return;
                 }
@@ -67,7 +72,6 @@ namespace optiSCAN.Services
                     DetectedBy = "ClamAV",
                 };
                 result.Threats.Add(threat);
-                result.FilesScanned++;
 
                 progress?.Report(ClamProgress(result, ScanPhase.ThreatFound,
                     $"{threat.VirusName} — {filePath}", filePath, threat));
@@ -140,11 +144,36 @@ namespace optiSCAN.Services
                         result.FilesScanned = scanned;
                     break;
                 case "data scanned":
-                    // clamscan affiche « Data scanned: X.XX MB »
-                    if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var mb))
-                        result.TotalBytesScanned = (long)(mb * 1024 * 1024);
+                    // « Data scanned: 12.34 MB » ; selon la version, l'unité peut aussi être
+                    // KB, GB, KiB, MiB ou GiB. Une unité inconnue laisse la valeur inchangée.
+                    if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var amount)
+                        && amount >= 0
+                        && TryUnitMultiplier(line[(m.Index + m.Length)..], out var multiplier))
+                    {
+                        var bytes = amount * multiplier;
+                        result.TotalBytesScanned = bytes >= long.MaxValue ? long.MaxValue : (long)bytes;
+                    }
                     break;
             }
+        }
+
+        /// <summary>Multiplicateur de l'unité qui suit la valeur (« MB », « MiB »…). Sans unité : mégaoctets.</summary>
+        internal static bool TryUnitMultiplier(string rest, out double multiplier)
+        {
+            // Unité = lettres qui suivent la valeur (« MB », « MiB ») ; le reste de la ligne est ignoré.
+            var unit = rest.TrimStart();
+            var length = 0;
+            while (length < unit.Length && char.IsAsciiLetter(unit[length]))
+                length++;
+            multiplier = unit[..length].ToUpperInvariant() switch
+            {
+                "" or "MB" or "MIB" => 1024d * 1024,
+                "B" => 1,
+                "KB" or "KIB" => 1024,
+                "GB" or "GIB" => 1024d * 1024 * 1024,
+                _ => 0,
+            };
+            return multiplier > 0;
         }
     }
 }

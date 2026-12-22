@@ -153,7 +153,7 @@ internal static class SafePathDelete
             var raw = Open(
                 parent,
                 name,
-                GenericRead | DeleteAccess | Synchronize | FileReadAttributes,
+                GenericRead | DeleteAccess | Synchronize | FileReadAttributes | FileReadControl,
                 FileShareRead,
                 FileNonDirectoryFile | FileOpenReparsePoint);
             if (raw == IntPtr.Zero)
@@ -180,8 +180,9 @@ internal static class SafePathDelete
             }
 
             var parentWrite = ClassifyParentWrite(parent);
+            var fileWrite = ClassifyFileWrite(raw);
             if ((tag.FileAttributes & FileAttributeReparsePoint) == 0)
-                return new QuarantineHandle(nameHandle, dataHandle: null, parentWrite);
+                return new QuarantineHandle(nameHandle, dataHandle: null, parentWrite, fileWrite);
 
             // Fichier cloud : les données passent par le filtre, donc un accès qui suit le
             // point de réanalyse. Le nom est verrouillé par le premier accès ; on vérifie
@@ -189,7 +190,7 @@ internal static class SafePathDelete
             var dataRaw = Open(
                 parent,
                 name,
-                GenericRead | Synchronize | FileReadAttributes,
+                GenericRead | Synchronize | FileReadAttributes | FileReadControl,
                 FileShareRead | FileShareDelete,
                 FileNonDirectoryFile);
             if (dataRaw == IntPtr.Zero || !SameFile(raw, dataRaw))
@@ -200,7 +201,7 @@ internal static class SafePathDelete
                 return null;
             }
 
-            return new QuarantineHandle(nameHandle, new SafeFileHandle(dataRaw, ownsHandle: true), parentWrite);
+            return new QuarantineHandle(nameHandle, new SafeFileHandle(dataRaw, ownsHandle: true), parentWrite, fileWrite);
         }
         finally
         {
@@ -272,15 +273,23 @@ internal static class SafePathDelete
         private readonly SafeFileHandle _name;
         private readonly SafeFileHandle? _data;
 
-        internal QuarantineHandle(SafeFileHandle name, SafeFileHandle? dataHandle, ParentWriteDecision parentWrite)
+        internal QuarantineHandle(
+            SafeFileHandle name,
+            SafeFileHandle? dataHandle,
+            ParentWriteDecision parentWrite,
+            ParentWriteDecision fileWrite)
         {
             _name = name;
             _data = dataHandle;
             ParentWrite = parentWrite;
+            FileWrite = fileWrite;
         }
 
         /// <summary>Décision lue sur la poignée du dossier parent, sans course.</summary>
         internal ParentWriteDecision ParentWrite { get; }
+
+        /// <summary>Décision lue sur la poignée du fichier, sans rouvrir le chemin.</summary>
+        internal ParentWriteDecision FileWrite { get; }
 
         private SafeFileHandle Data => _data ?? _name;
 
@@ -454,6 +463,9 @@ internal static class SafePathDelete
 #if OPTISCAN_TEST_HOOKS
     /// <summary>Simule un échec de lecture de la DACL. Les tests le remettent à faux.</summary>
     internal static bool ForceUnreadableParentDacl { get; set; }
+
+    /// <summary>Simule un échec de lecture de la DACL du fichier. Les tests le remettent à faux.</summary>
+    internal static bool ForceUnreadableFileDacl { get; set; }
 #endif
 
     /// <summary>
@@ -473,6 +485,31 @@ internal static class SafePathDelete
         if (!TryReadDacl(parent, out var descriptor))
         {
             AppLogger.Warn("SafePathDelete", "DACL du dossier parent illisible, quarantaine refusée");
+            return ParentWriteDecision.DaclUnreadable;
+        }
+
+        return NonPrivilegedCanWrite(descriptor)
+            ? ParentWriteDecision.NonPrivilegedCanWrite
+            : ParentWriteDecision.PrivilegedOnly;
+    }
+
+    /// <summary>
+    /// Même classement que le dossier parent, lu sur la poignée déjà ouverte du fichier.
+    /// Une DACL illisible reste un refus : on ne supprime pas un fichier dont les
+    /// auteurs d'écriture ne peuvent pas être prouvés.
+    /// </summary>
+    private static ParentWriteDecision ClassifyFileWrite(IntPtr file)
+    {
+#if OPTISCAN_TEST_HOOKS
+        if (ForceUnreadableFileDacl)
+        {
+            AppLogger.Warn("SafePathDelete", "DACL du fichier illisible, quarantaine refusée");
+            return ParentWriteDecision.DaclUnreadable;
+        }
+#endif
+        if (!TryReadDacl(file, out var descriptor))
+        {
+            AppLogger.Warn("SafePathDelete", "DACL du fichier illisible, quarantaine refusée");
             return ParentWriteDecision.DaclUnreadable;
         }
 

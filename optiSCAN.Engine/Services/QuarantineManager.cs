@@ -295,6 +295,17 @@ namespace optiSCAN.Services
         /// Même opération, avec un niveau de confiance explicite. Les tests simulent SYSTEM
         /// sans élever le processus.
         /// </summary>
+#if OPTISCAN_TEST_HOOKS
+        /// <summary>Même tableau que celui alloué pour la quarantaine. Les tests vérifient qu'il est effacé.</summary>
+        internal byte[]? ExposedPlaintext { get; private set; }
+
+        /// <summary>Fait échouer la lecture après avoir rempli le tampon. Les tests le remettent à faux.</summary>
+        internal bool ForceIncompleteRead { get; set; }
+
+        /// <summary>Lève après la lecture. Les tests le remettent à faux.</summary>
+        internal bool ThrowAfterRead { get; set; }
+#endif
+
         internal bool Quarantine(ThreatInfo threat, Guid sourceSessionId, string? expectedSha256, ProcessTrust trust)
         {
             if (!IsAvailable)
@@ -305,6 +316,7 @@ namespace optiSCAN.Services
 
             SafePathDelete.QuarantineHandle? source = null;
             var committed = false;
+            byte[]? plaintext = null;
             try
             {
                 // 1. Un seul accès au fichier, de la lecture à la suppression : le nom ne peut
@@ -333,9 +345,19 @@ namespace optiSCAN.Services
 
                     if (source.ParentWrite == SafePathDelete.ParentWriteDecision.PrivilegedOnly)
                     {
-                        AppLogger.Warn("QuarantineManager",
-                            "Quarantaine refusée, emplacement réservé à SYSTEM, aux Administrateurs et à TrustedInstaller, fichier laissé en place : " + threat.FilePath);
-                        return false;
+                        if (source.FileWrite == SafePathDelete.ParentWriteDecision.DaclUnreadable)
+                        {
+                            AppLogger.Warn("QuarantineManager",
+                                "DACL du fichier illisible, quarantaine refusée : " + threat.FilePath);
+                            return false;
+                        }
+
+                        if (source.FileWrite == SafePathDelete.ParentWriteDecision.PrivilegedOnly)
+                        {
+                            AppLogger.Warn("QuarantineManager",
+                                "Quarantaine refusée, emplacement réservé à SYSTEM, aux Administrateurs et à TrustedInstaller, fichier laissé en place : " + threat.FilePath);
+                            return false;
+                        }
                     }
                 }
 
@@ -350,12 +372,26 @@ namespace optiSCAN.Services
                     return false;
                 }
 
-                var plaintext = new byte[len];
+                plaintext = new byte[len];
+#if OPTISCAN_TEST_HOOKS
+                ExposedPlaintext = plaintext;
+                if (ForceIncompleteRead)
+                {
+                    if (plaintext.Length > 0)
+                        plaintext[0] = 0x5A;
+                    AppLogger.Warn("QuarantineManager", $"Lecture incomplète, quarantaine annulée : {threat.FilePath}");
+                    return false;
+                }
+#endif
                 if (!source.TryReadAll(plaintext))
                 {
                     AppLogger.Warn("QuarantineManager", $"Lecture incomplète, quarantaine annulée : {threat.FilePath}");
                     return false;
                 }
+#if OPTISCAN_TEST_HOOKS
+                if (ThrowAfterRead)
+                    throw new InvalidOperationException("échec injecté après la lecture");
+#endif
 
                 // 2. Hash SHA-256 du plaintext (pour détecter une corruption à la
                 //    restauration et tracer l'identité du fichier).
@@ -446,9 +482,6 @@ namespace optiSCAN.Services
                 threat.Status = ThreatStatus.Quarantined;
                 threat.QuarantinePath = qPath;
 
-                // 6. Wipe du plaintext en RAM (réduit la fenêtre d'exposition mémoire).
-                CryptographicOperations.ZeroMemory(plaintext);
-
                 return true;
             }
             catch (Exception ex) when (!ex.IsFatal())
@@ -458,6 +491,8 @@ namespace optiSCAN.Services
             }
             finally
             {
+                if (plaintext != null)
+                    CryptographicOperations.ZeroMemory(plaintext);
                 // Échec après le marquage : l'original ne doit pas disparaître sans entrée de quarantaine.
                 if (!committed)
                     source?.CancelDelete();
@@ -869,22 +904,36 @@ namespace optiSCAN.Services
 
         public bool DeletePermanently(string quarantineId)
         {
-            QuarantineEntry? entry;
-            lock (_lock) { entry = _doc.Entries.Find(e => e.Id == quarantineId); }
-            if (entry == null) return false;
-
             try
             {
-                if (File.Exists(entry.QuarantinePath))
-                    File.Delete(entry.QuarantinePath);
-
+                QuarantineEntry entry;
                 bool sharedHash;
                 lock (_lock)
                 {
+                    var index = _doc.Entries.FindIndex(e => e.Id == quarantineId);
+                    if (index < 0) return false;
+                    entry = _doc.Entries[index];
+                    _doc.Entries.RemoveAt(index);
+                    if (!TrySaveManifest())
+                    {
+                        _doc.Entries.Insert(index, entry);
+                        return false;
+                    }
+
                     _activityLog?.RecordQuarantineDeleted(entry);
-                    _doc.Entries.Remove(entry);
-                    SaveManifest();
                     sharedHash = _doc.Entries.Exists(e => string.Equals(e.Sha256, entry.Sha256, StringComparison.OrdinalIgnoreCase));
+                }
+
+                // Le manifeste ne cite plus l'entrée. Un fichier chiffré qui résiste reste
+                // orphelin : aucune restauration n'est proposée, et l'entrée ne revient pas.
+                try
+                {
+                    if (File.Exists(entry.QuarantinePath))
+                        File.Delete(entry.QuarantinePath);
+                }
+                catch (Exception ex) when (!ex.IsFatal())
+                {
+                    AppLogger.Warn("QuarantineManager", $"Fichier de quarantaine orphelin ({entry.Id})", ex);
                 }
 
                 // Supprimé définitivement : la copie de sécurité du même contenu part aussi.
@@ -956,14 +1005,32 @@ namespace optiSCAN.Services
         {
             try
             {
-                if (File.Exists(entry.QuarantinePath))
-                    File.Delete(entry.QuarantinePath);
+                QuarantineEntry current;
                 lock (_lock)
                 {
-                    _activityLog?.RecordThreatRestored(entry);
-                    _doc.Entries.Remove(entry);
-                    SaveManifest();
+                    var index = _doc.Entries.FindIndex(e => e.Id == entry.Id);
+                    if (index < 0) return false;
+                    current = _doc.Entries[index];
+                    _doc.Entries.RemoveAt(index);
+                    if (!TrySaveManifest())
+                    {
+                        _doc.Entries.Insert(index, current);
+                        return false;
+                    }
+
+                    _activityLog?.RecordThreatRestored(current);
                 }
+
+                try
+                {
+                    if (File.Exists(current.QuarantinePath))
+                        File.Delete(current.QuarantinePath);
+                }
+                catch (Exception ex) when (!ex.IsFatal())
+                {
+                    AppLogger.Warn("QuarantineManager", $"Fichier de quarantaine orphelin ({current.Id})", ex);
+                }
+
                 return true;
             }
             catch (Exception ex) when (!ex.IsFatal())

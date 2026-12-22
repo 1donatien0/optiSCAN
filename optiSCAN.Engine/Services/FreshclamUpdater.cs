@@ -3,8 +3,10 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Net.NetworkInformation;
+using System.Text;
 using System.Text.RegularExpressions;
 using optiSCAN.Localization;
+using optiSCAN.Platform;
 using optiSCAN.Strings;
 
 namespace optiSCAN.Services
@@ -161,7 +163,9 @@ namespace optiSCAN.Services
                 // Instance élevée : freshclam.conf, la base et le journal sont dans le profil de
                 // l'utilisateur, modifiables sans élévation (directive OnUpdateExecute, jonction
                 // sur la base). Les lancer avec un jeton administrateur contournerait UAC.
-                if (ElevatedSessionGuard.IsElevatedUserSession)
+                // SYSTEM confine freshclam : le jeton complet ne lance plus le parseur reseau.
+                var launch = FreshclamLaunch.Choose(CurrentTrust());
+                if (launch == FreshclamLaunchKind.Refused || ElevatedSessionGuard.IsElevatedUserSession)
                 {
                     result.Success = false;
                     result.Message = LocalizationService.GetString("Freshclam_ElevatedRefused");
@@ -185,6 +189,12 @@ namespace optiSCAN.Services
 
                 // Régénère freshclam.conf si une ancienne version contenait CVDCertsDirectory (ClamAV 1.4.5+).
                 _ = EnsureConfExists();
+
+                if (launch == FreshclamLaunchKind.Confined)
+                {
+                    await RunConfinedUpdateAsync(result, token).ConfigureAwait(false);
+                    return result;
+                }
 
                 // ArgumentList : pas de concaténation de chaîne ; conf et datadir (chemins avec espaces) sont échappés token par token.
                 var psi = new ProcessStartInfo
@@ -348,7 +358,8 @@ namespace optiSCAN.Services
                     }
                 }
 
-                if (File.Exists(_freshclamExe))
+                // Sous SYSTEM, la version vient de l'en-tete. freshclam --version ne part pas avec le jeton complet.
+                if (File.Exists(_freshclamExe) && FreshclamLaunch.Choose(CurrentTrust()) != FreshclamLaunchKind.Confined)
                     return await GetVersionFromProcessAsync().ConfigureAwait(false);
 
                 return VersionDisplayHelper.UnknownLabel;
@@ -607,6 +618,174 @@ namespace optiSCAN.Services
             return System.Text.Encoding.ASCII.GetString(buf);
         }
 
+        /// <summary>
+        /// Mise a jour SYSTEM : freshclam ecrit seulement dans incoming, puis la base vivante
+        /// est remplacee si la publication accepte les fichiers.
+        /// </summary>
+        private async Task RunConfinedUpdateAsync(UpdateResult result, CancellationToken token)
+        {
+            var incoming = FreshclamPublisher.IncomingDirectory(_databaseDir);
+            Directory.CreateDirectory(incoming);
+            var conf = Path.Combine(incoming, "freshclam.conf");
+            var log = Path.Combine(incoming, "freshclam.log");
+            var confBytes = FreshclamConfSupport.BuildConfBytes(
+                ProductVersionInfo.ConfMarkerMajor,
+                FreshclamConfSupport.NormalizePathForConf(incoming),
+                FreshclamConfSupport.NormalizePathForConf(log));
+            if (confBytes == null || FreshclamConfSupport.TryWriteConfAt(conf, confBytes) == null)
+            {
+                result.Success = false;
+                result.Message = LocalizationService.Format("Freshclam_ErrorExitCode", 2);
+                return;
+            }
+
+            var args = new List<string>
+            {
+                "--show-progress",
+                "--no-warnings",
+                "--datadir=" + incoming,
+                "--config-file=" + conf,
+                "--log=" + log,
+            };
+            var command = ScannerProcess.BuildCommandLine(_freshclamExe, args);
+            var certs = HasUsableRootCert() ? _effectiveCvdCertsDir : null;
+
+            ClamdIsolation.ContainedScanner? contained;
+#if OPTISCAN_TEST_HOOKS
+            if (StartFreshclamForTests != null)
+                contained = StartFreshclamForTests(_freshclamExe, command, incoming, _effectiveCvdCertsDir);
+            else
+#endif
+                contained = ClamdIsolation.StartFreshclam(
+                    _freshclamExe,
+                    command,
+                    Path.GetDirectoryName(_freshclamExe) ?? incoming,
+                    incoming,
+                    _effectiveCvdCertsDir,
+                    certs);
+
+            if (contained == null)
+            {
+                result.Success = false;
+                result.Message = LocalizationService.Format("Freshclam_ErrorExitCode", 2);
+                SurSortieFreshclam(UiLogText.Info(result.Message));
+                return;
+            }
+
+            using (contained)
+            {
+                var output = ReadContainedAsync(contained.Output, token);
+                var error = ReadContainedAsync(contained.Error, token);
+                await Task.WhenAll(output, error).ConfigureAwait(false);
+                while (!contained.TryGetExitCode(out var exit))
+                {
+                    token.ThrowIfCancellationRequested();
+                    await Task.Delay(50, token).ConfigureAwait(false);
+                }
+
+                contained.TryGetExitCode(out var code);
+                foreach (var line in (await output.ConfigureAwait(false)).Split('\n'))
+                {
+                    if (line.Length == 0) continue;
+                    SurSortieFreshclam(line.TrimEnd('\r'));
+                    if (line.Contains("up-to-date", StringComparison.OrdinalIgnoreCase) ||
+                        line.Contains("up to date", StringComparison.OrdinalIgnoreCase))
+                        result.AlreadyUpToDate = true;
+                }
+
+                result.ExitCode = code;
+                result.FinishedAt = DateTime.Now;
+                result.Success = code is 0 or 1;
+                result.Message = code switch
+                {
+                    0 => LocalizationService.GetString("Freshclam_SuccessUpdated"),
+                    1 => LocalizationService.GetString("Freshclam_SuccessUpToDate"),
+                    _ => LocalizationService.Format("Freshclam_ErrorExitCode", code)
+                };
+            }
+
+            if (!result.Success)
+                return;
+
+            Func<string, bool> load = LoadIncomingDatabase;
+#if OPTISCAN_TEST_HOOKS
+            if (LoadIncomingForTests != null)
+                load = LoadIncomingForTests;
+#endif
+            if (!FreshclamPublisher.TryPublish(incoming, _databaseDir, load, out var reason))
+            {
+                result.Success = false;
+                result.Message = LocalizationService.Format("Freshclam_ErrorExitCode", 2);
+                AppLogger.Warn("FreshclamUpdater", "Publication freshclam refusee : " + reason);
+                return;
+            }
+
+            LastUpdateTime = DateTime.Now;
+            DatabaseVersion = await GetLocalDatabaseVersionAsync().ConfigureAwait(false);
+            result.Version = DatabaseVersion;
+        }
+
+        private static async Task<string> ReadContainedAsync(Microsoft.Win32.SafeHandles.SafeFileHandle handle, CancellationToken token)
+        {
+            using var stream = new FileStream(handle, FileAccess.Read, 4096, isAsync: false);
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+            return await reader.ReadToEndAsync(token).ConfigureAwait(false);
+        }
+
+        private bool LoadIncomingDatabase(string incoming)
+        {
+            var clamscan = Path.Combine(Path.GetDirectoryName(_freshclamExe) ?? string.Empty, "clamscan.exe");
+            if (!File.Exists(clamscan))
+                return false;
+
+            var probe = Path.Combine(incoming, "optiscan-load-probe.txt");
+            File.WriteAllText(probe, "optiscan");
+            try
+            {
+                using var process = ScannerProcess.Start(new ScannerLaunch(clamscan, new[]
+                {
+                    "--database=" + incoming,
+                    "--stdout",
+                    "--no-summary",
+                    probe,
+                })
+                {
+                    ReadableDirectories = new[] { incoming },
+                });
+                if (!process.WaitForExitAsync(CancellationToken.None).Wait(TimeSpan.FromMinutes(2)))
+                {
+                    process.Kill();
+                    return false;
+                }
+
+                return process.ExitCode is 0 or 1;
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                AppLogger.Warn("FreshclamUpdater", "Chargement de incoming", ex);
+                return false;
+            }
+            finally
+            {
+                try { File.Delete(probe); } catch (Exception ignored) when (!ignored.IsFatal()) { }
+            }
+        }
+
+        private static ProcessTrust CurrentTrust()
+        {
+#if OPTISCAN_TEST_HOOKS
+            if (TrustForTests is { } forced)
+                return forced;
+#endif
+            return ProcessTrustLevel.Current;
+        }
+
+#if OPTISCAN_TEST_HOOKS
+        internal static ProcessTrust? TrustForTests { get; set; }
+        internal static Func<string, string, string, string, ClamdIsolation.ContainedScanner?>? StartFreshclamForTests { get; set; }
+        internal static Func<string, bool>? LoadIncomingForTests { get; set; }
+#endif
+
         private async Task<string> GetVersionFromProcessAsync()
         {
             try
@@ -632,18 +811,39 @@ namespace optiSCAN.Services
                 };
                 proc.Start();
 
-                // Lire stdout et stderr en parallèle pour éviter le deadlock pipe
-                var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
-                var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
+                try
+                {
+                    // Lire stdout et stderr en parallèle pour éviter le deadlock pipe
+                    var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
+                    var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
 
-                await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
-                await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+                    await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+                    await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
 
-                var output = await stdoutTask.ConfigureAwait(false);
-                var m = Regex.Match(output, @"(?:ClamAV\s+[\d.]+/|version\s+)(\d{4,6})");
-                return m.Success ? m.Groups[1].Value : VersionDisplayHelper.UnknownLabel;
+                    var output = await stdoutTask.ConfigureAwait(false);
+                    var m = Regex.Match(output, @"(?:ClamAV\s+[\d.]+/|version\s+)(\d{4,6})");
+                    return m.Success ? m.Groups[1].Value : VersionDisplayHelper.UnknownLabel;
+                }
+                catch (OperationCanceledException)
+                {
+                    KillVersionProbe(proc);
+                    return VersionDisplayHelper.UnknownLabel;
+                }
             }
             catch (Exception ignored) when (!ignored.IsFatal()) { return VersionDisplayHelper.UnknownLabel; }
+        }
+
+        private static void KillVersionProbe(Process proc)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                    proc.Kill(entireProcessTree: true);
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                AppLogger.Debug("FreshclamUpdater", "Arrêt de freshclam --version : " + ex.Message);
+            }
         }
 
         private bool HasUsableRootCert()
