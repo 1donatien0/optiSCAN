@@ -35,6 +35,15 @@ public static class ProtectionIdentifiers
     /// <summary>Nom du pipe nommé de protection (sans le préfixe <c>\\.\pipe\</c>).</summary>
     public const string PipeName = "optiSCAN_Protection";
 
+    /// <summary>
+    /// Espace de noms privé du pipe de production. Seul SYSTEM peut le créer ;
+    /// les clients authentifiés peuvent seulement l'ouvrir.
+    /// </summary>
+    public const string PipeNamespace = "optiSCAN";
+
+    /// <summary>Chemin client du pipe de production, dans l'espace de noms privé.</summary>
+    public const string PipeClientName = PipeNamespace + @"\" + PipeName;
+
     /// <summary>Version du protocole JSON échangé sur <see cref="PipeName"/>.</summary>
     public const int ProtocolVersion = 1;
 

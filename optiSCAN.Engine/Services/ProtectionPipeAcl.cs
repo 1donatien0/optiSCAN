@@ -6,6 +6,7 @@ using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
+using optiSCAN.Platform;
 
 namespace optiSCAN.Services;
 
@@ -62,6 +63,86 @@ internal static class ProtectionPipeAcl
         }
     }
 
+    private static IntPtr _namespaceHandle;
+    private static IntPtr _boundary;
+    private static readonly object NamespaceGate = new();
+
+    /// <summary>
+    /// Crée l'espace de noms privé du pipe de production. Le descripteur n'accorde la
+    /// création qu'à SYSTEM : un autre processus ne peut pas prendre le nom pendant
+    /// que l'hôte redémarre. Les comptes authentifiés peuvent ouvrir l'espace pour
+    /// se connecter au pipe.
+    /// </summary>
+    internal static void EnsureProtectionNamespace()
+    {
+        lock (NamespaceGate)
+        {
+            if (_namespaceHandle != IntPtr.Zero)
+                return;
+
+            _boundary = CreateBoundaryDescriptor("optiSCAN.Protection", 0);
+            if (_boundary == IntPtr.Zero)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            AddBoundarySid(WellKnownSidType.LocalSystemSid);
+            AddBoundarySid(WellKnownSidType.BuiltinAdministratorsSid);
+            AddBoundarySid(WellKnownSidType.AuthenticatedUserSid);
+
+            var descriptor = new RawSecurityDescriptor("D:(A;;GA;;;SY)(A;;GR;;;BA)(A;;GR;;;AU)");
+            var bytes = new byte[descriptor.BinaryLength];
+            descriptor.GetBinaryForm(bytes, 0);
+            var sd = Marshal.AllocHGlobal(bytes.Length);
+            try
+            {
+                Marshal.Copy(bytes, 0, sd, bytes.Length);
+                var attributes = new SecurityAttributes
+                {
+                    Length = Marshal.SizeOf<SecurityAttributes>(),
+                    SecurityDescriptor = sd,
+                    InheritHandle = false,
+                };
+                _namespaceHandle = CreatePrivateNamespace(ref attributes, _boundary, ProtectionIdentifiers.PipeNamespace);
+                if (_namespaceHandle == IntPtr.Zero)
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    if (error == 183)
+                        _namespaceHandle = OpenPrivateNamespace(_boundary, ProtectionIdentifiers.PipeNamespace);
+                    if (_namespaceHandle == IntPtr.Zero)
+                        throw new Win32Exception(error == 0 ? Marshal.GetLastWin32Error() : error);
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(sd);
+            }
+        }
+    }
+
+    /// <summary>Vrai si le jeton courant peut créer l'espace de noms du pipe de production.</summary>
+    internal static bool TryCreateProtectionNamespace(out int error)
+    {
+        try
+        {
+            EnsureProtectionNamespace();
+            error = 0;
+            return _namespaceHandle != IntPtr.Zero;
+        }
+        catch (Win32Exception ex)
+        {
+            error = ex.NativeErrorCode;
+            return false;
+        }
+    }
+
+    private static void AddBoundarySid(WellKnownSidType sidType)
+    {
+        var sid = new SecurityIdentifier(sidType, null);
+        var bytes = new byte[sid.BinaryLength];
+        sid.GetBinaryForm(bytes, 0);
+        if (!AddSIDToBoundaryDescriptor(ref _boundary, bytes))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+
     internal static PipeSecurity BuildPipeSecurity()
     {
         var security = new PipeSecurity();
@@ -90,6 +171,18 @@ internal static class ProtectionPipeAcl
         [MarshalAs(UnmanagedType.Bool)]
         public bool InheritHandle;
     }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateBoundaryDescriptor(string name, uint flags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AddSIDToBoundaryDescriptor(ref IntPtr boundary, byte[] sid);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreatePrivateNamespace(ref SecurityAttributes attributes, IntPtr boundary, string alias);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenPrivateNamespace(IntPtr boundary, string alias);
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern SafePipeHandle CreateNamedPipe(

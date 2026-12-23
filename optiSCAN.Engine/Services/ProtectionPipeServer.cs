@@ -118,6 +118,9 @@ public sealed class ProtectionPipeServer : IDisposable
         try { ProtectionPipeShutdownToken.Persist(_shutdownToken); }
         catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Warn("ProtectionPipeServer", "Persist shutdown token", ex); }
 
+        if (string.Equals(_pipeName, ProtectionPipeNames.Protection, StringComparison.Ordinal))
+            ProtectionPipeAcl.EnsureProtectionNamespace();
+
         _cts = new CancellationTokenSource();
         _listenTask = Task.Run(() => ListenLoopAsync(_cts.Token));
         AppLogger.Info("ProtectionPipeServer", $"IPC démarré ({_pipeName})");
