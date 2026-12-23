@@ -2,6 +2,7 @@
 using optiSCAN.Localization;
 using optiSCAN.Models;
 using optiSCAN.Services;
+using System.Diagnostics;
 using System.Text;
 
 namespace optiSCAN.Tests;
@@ -119,6 +120,52 @@ public sealed class FreshclamUpdaterTests : IDisposable
 
         Assert.NotNull(t);
         Assert.Equal(stamp.ToLocalTime(), t.Value, precision: TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task Version_probe_kills_freshclam_when_it_does_not_exit()
+    {
+        var db = Path.Combine(_root, "database");
+        Directory.CreateDirectory(db);
+        File.WriteAllText(Path.Combine(db, "daily.cvd"), "stub");
+        var exe = Path.Combine(_root, "freshclam.exe");
+        CompileHang(exe);
+
+        var updater = new FreshclamUpdater(_root);
+        var version = await updater.GetLocalDatabaseVersionAsync();
+
+        Assert.Equal("Inconnu", version);
+        Assert.DoesNotContain(
+            Process.GetProcessesByName("freshclam"),
+            process =>
+            {
+                try { return string.Equals(process.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase); }
+                catch { return false; }
+            });
+    }
+
+    private static void CompileHang(string exe)
+    {
+        var source = Path.Combine(Path.GetDirectoryName(exe)!, "hang.cs");
+        File.WriteAllText(source, "public static class Hang { public static void Main() { System.Threading.Thread.Sleep(30000); } }");
+        var powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        var start = new ProcessStartInfo
+        {
+            FileName = powershell,
+            ArgumentList =
+            {
+                "-NoProfile",
+                "-Command",
+                "Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath '" + source + "') -OutputAssembly '" + exe + "' -OutputType ConsoleApplication",
+            },
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        using var process = Process.Start(start)!;
+        Assert.True(process.WaitForExit(30000));
+        Assert.Equal(0, process.ExitCode);
+        Assert.True(File.Exists(exe));
     }
 }
 

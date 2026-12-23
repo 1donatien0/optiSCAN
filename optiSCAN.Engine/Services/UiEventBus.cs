@@ -107,11 +107,11 @@ public sealed class UiEventBus : IUiEventBus
         remove => _scheduledScanHandlers -= value;
     }
 
-    public bool RequestScheduledScan(ScanType scanType)
+    public ScheduledScanOutcome RequestScheduledScan(ScanType scanType)
     {
         var args = new ScheduledScanRequestedEventArgs(scanType);
         _scheduledScanHandlers?.Invoke(this, args);
-        return args.Started;
+        return args.Outcome;
     }
 
     /// <summary>Libère les abonnements au shutdown applicatif.</summary>

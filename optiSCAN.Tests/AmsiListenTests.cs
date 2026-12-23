@@ -141,7 +141,7 @@ public sealed class AmsiListenTests
           $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, ([System.IO.Pipes.PipeDirection]::InOut))
           $clients += $c
         }
-        # Ouvrir les connexions en parallèle : en série, les premiers délais de 200 ms
+        # Ouvrir les connexions en parallèle : en série, les premiers délais d'une seconde
         # peuvent les faire expirer avant que le compte soit réellement saturé en CI.
         $connects = @($clients | ForEach-Object { $_.ConnectAsync() })
         if (-not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$connects, 5000)) {
@@ -155,7 +155,7 @@ public sealed class AmsiListenTests
 
     private const string ScanScript = """
         param($name)
-        # Octets prêts avant Connect : le serveur n'accorde que 200 ms pour le premier JSON.
+        # Octets prêts avant Connect : le serveur n'accorde qu'une seconde pour le premier JSON.
         # Sous charge CI, préparer le JSON après Connect faisait parfois rater ce délai
         # (réponse vide, pas de AMSI.RateLimit).
         $json = '{"proto":1,"op":"scan_buffer","buffer_b64":"R2V0LURhdGU=","content_name":"amsi_content.ps1"}'

@@ -28,10 +28,14 @@ namespace optiSCAN.Services
         private readonly SemaphoreSlim _scanSemaphore = new(2, 2);
         private readonly Func<bool> _isSuspended;
 
+        // Start, Stop et Dispose passent par ce verrou : deux appels concurrents ne peuvent ni créer
+        // deux abonnements WMI, ni en libérer un pendant qu'un autre le crée. Le gestionnaire
+        // d'événements ne le prend jamais, si bien qu'arrêter le watcher sous ce verrou (Stop attend
+        // la fin des rappels en cours) ne peut pas s'interbloquer.
+        private readonly object _lifecycleLock = new();
         private ManagementEventWatcher? _watcher;
         private bool _enabled;
         private volatile bool _disposed;
-        private readonly object _lifecycleLock = new();
 
         public event EventHandler<ThreatInfo>? ThreatDetected;
 
@@ -85,10 +89,6 @@ namespace optiSCAN.Services
         internal const string PollingQuery =
             "SELECT * FROM __InstanceCreationEvent WITHIN 1 WHERE TargetInstance ISA 'Win32_Process'";
 
-        /// <summary>Factory pour créer un <see cref="ManagementEventWatcher"/> (injectable en test).</summary>
-        internal static Func<string, ManagementEventWatcher> WatcherCreator { get; set; } =
-            wql => new ManagementEventWatcher(new WqlEventQuery(wql));
-
         /// <summary>Vrai si l'abonnement sans interrogation (<see cref="TraceQuery"/>) est actif.</summary>
         internal bool UsesStartTrace { get; private set; }
 
@@ -97,7 +97,7 @@ namespace optiSCAN.Services
             ManagementEventWatcher? watcher = null;
             try
             {
-                watcher = WatcherCreator(wql);
+                watcher = new ManagementEventWatcher(new WqlEventQuery(wql));
                 watcher.EventArrived += SurProcessDemarre;
                 watcher.Start();
                 _watcher = watcher;
@@ -124,25 +124,44 @@ namespace optiSCAN.Services
             {
                 if (!_enabled)
                     return;
-
-                if (_watcher != null)
-                {
-                    _watcher.EventArrived -= SurProcessDemarre;
-                    try
-                    {
-                        _watcher.Stop();
-                        _watcher.Dispose();
-                    }
-                    catch (Exception ex) when (!ex.IsFatal())
-                    {
-                        AppLogger.Debug("ProcessStartMonitor", "Stop watcher : " + ex.Message);
-                    }
-                    _watcher = null;
-                }
+                StopWatcherUnderLock();
                 _recentScans.Clear();
-                _enabled = false;
-                AppLogger.Info("ProcessStartMonitor", "Surveillance des processus désactivée");
             }
+        }
+
+        /// <summary>Vrai si un abonnement WMI est actif.</summary>
+        internal bool IsRunning
+        {
+            get { lock (_lifecycleLock) return _enabled; }
+        }
+
+        /// <summary>Arrête et libère l'abonnement WMI. Appelé sous <see cref="_lifecycleLock"/>.</summary>
+        private void StopWatcherUnderLock()
+        {
+            var watcher = _watcher;
+            _watcher = null;
+            var wasEnabled = _enabled;
+            _enabled = false;
+            UsesStartTrace = false;
+            if (watcher != null)
+            {
+                watcher.EventArrived -= SurProcessDemarre;
+                try
+                {
+                    watcher.Stop();
+                }
+                catch (Exception ex) when (!ex.IsFatal())
+                {
+                    AppLogger.Warn("ProcessStartMonitor", "Arrêt de l'abonnement WMI", ex);
+                }
+                finally
+                {
+                    try { watcher.Dispose(); }
+                    catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Debug("ProcessStartMonitor", "Dispose : " + ex.Message); }
+                }
+            }
+            if (wasEnabled)
+                AppLogger.Info("ProcessStartMonitor", "Surveillance des processus désactivée");
         }
 
         private void SurProcessDemarre(object sender, EventArrivedEventArgs e)
@@ -429,27 +448,12 @@ namespace optiSCAN.Services
                 if (_disposed)
                     return;
                 _disposed = true;
-
-                // Arrêt du watcher si actif (même logique que Stop())
-                if (_watcher != null)
-                {
-                    _watcher.EventArrived -= SurProcessDemarre;
-                    try
-                    {
-                        _watcher.Stop();
-                        _watcher.Dispose();
-                    }
-                    catch (Exception ex) when (!ex.IsFatal())
-                    {
-                        AppLogger.Debug("ProcessStartMonitor", "Stop watcher : " + ex.Message);
-                    }
-                    _watcher = null;
-                }
-                _enabled = false;
-                AppLogger.Info("ProcessStartMonitor", "Surveillance des processus désactivée");
+                StopWatcherUnderLock();
+                _recentScans.Clear();
             }
 
-            // Nettoyage en dehors du lock : lifetime, inflight, sémaphore
+            // Hors du verrou : les tâches en attente abandonnent, celles qui scannent vont jusqu'au
+            // bout et libèrent leur place ; le sémaphore n'est libéré qu'une fois toutes terminées.
             _lifetime.Cancel();
             var pending = _inflight.Keys.ToArray();
             var drained = pending.Length == 0;

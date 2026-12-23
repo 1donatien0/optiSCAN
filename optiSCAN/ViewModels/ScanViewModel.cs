@@ -599,6 +599,9 @@ namespace optiSCAN.ViewModels
             }
             catch (Exception ignored) when (!ignored.IsFatal()) { /* ignore */ }
 
+            try { StopScheduledRetry(); }
+            catch (Exception ignored) when (!ignored.IsFatal()) { /* ignore */ }
+
             try
             {
                 _updater.UpdateOutput -= SurAjoutSortieMiseAJour;
