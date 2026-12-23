@@ -88,8 +88,9 @@ public sealed class ServiceDetectionLog
     }
 
     /// <summary>
-    /// Détections postérieures à <paramref name="since"/>. Le chemin complet n'est rendu qu'à un
-    /// administrateur élevé, ou si le fichier est dans le profil de <paramref name="clientSid"/>.
+    /// Détections postérieures à <paramref name="since"/>. Le chemin complet et le nom du fichier
+    /// ne sont rendus qu'à un administrateur élevé, ou si le fichier est dans le profil de
+    /// <paramref name="clientSid"/>.
     /// </summary>
     internal List<ServiceDetectionItem> Since(long since, string? clientSid, bool elevatedAdministrator)
     {
@@ -103,15 +104,16 @@ public sealed class ServiceDetectionLog
                 if (item.Sequence <= since)
                     continue;
                 var path = _paths[i];
+                var visible = elevatedAdministrator || IsUnder(path, profile);
                 list.Add(new ServiceDetectionItem
                 {
                     Sequence = item.Sequence,
                     DetectedAtUtc = item.DetectedAtUtc,
                     VirusName = item.VirusName,
                     Engine = item.Engine,
-                    FileName = item.FileName,
+                    FileName = visible ? item.FileName : "",
                     Quarantined = item.Quarantined,
-                    FullPath = elevatedAdministrator || IsUnder(path, profile) ? path : null,
+                    FullPath = visible ? path : null,
                 });
             }
 
