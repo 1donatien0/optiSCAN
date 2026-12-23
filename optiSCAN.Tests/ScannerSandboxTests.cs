@@ -62,6 +62,30 @@ public sealed class ScannerSandboxTests : IDisposable
     public void Confinement_follows_the_trust(ProcessTrust trust, bool required) =>
         Assert.Equal(required, ScannerSandbox.RequiredFor(trust));
 
+    [Theory]
+    [InlineData(false, false, false, false)]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, true, true, true)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, true, false)]
+    public void Only_an_elevated_administrator_token_can_prove_the_protected_root(
+        bool isSystem, bool elevated, bool admin, bool canProve)
+    {
+        var trust = ProcessTrustLevel.Classify(isSystem, elevated, admin);
+        Assert.Equal(canProve, ScannerSandboxProof.CanProve(trust));
+    }
+
+    [Fact]
+    public void A_skipped_medium_or_system_session_is_not_the_elevated_proof()
+    {
+        Assert.False(ScannerSandboxProof.CanProve(ProcessTrust.User));
+        Assert.False(ScannerSandboxProof.CanProve(ProcessTrust.System));
+        Assert.True(ScannerSandboxProof.CanProve(ProcessTrust.ElevatedAdministrator));
+        if (!ScannerSandboxProof.CanProve(ProcessTrustLevel.Current))
+            Assert.NotEqual(ProcessTrust.ElevatedAdministrator, ProcessTrustLevel.Current);
+    }
+
     [Fact]
     public void Work_directory_stays_in_temp_when_the_test_override_is_set()
     {
