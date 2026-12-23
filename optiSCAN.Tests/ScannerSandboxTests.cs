@@ -73,7 +73,11 @@ public sealed class ScannerSandboxTests : IDisposable
     public void Elevated_administrator_confines_the_scanner_on_the_protected_root()
     {
         if (!ScannerSandboxProof.CanProve(ProcessTrustLevel.Current))
+        {
+            if (ScannerSandboxProof.IsRequired)
+                Assert.Fail("la preuve de confinement exige un jeton administrateur eleve, hors SYSTEM");
             Assert.Skip("réservé à un administrateur élevé, hors SYSTEM");
+        }
 
         ScannerSandbox.OverrideRequired = null;
         ClamdIsolation.ConfineGrantsToTrustedRoot = true;
