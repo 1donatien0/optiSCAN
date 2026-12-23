@@ -72,7 +72,7 @@ public sealed class ScannerSandboxTests : IDisposable
     [Fact]
     public void Elevated_administrator_confines_the_scanner_on_the_protected_root()
     {
-        if (ProcessTrustLevel.Current != ProcessTrust.ElevatedAdministrator)
+        if (!ScannerSandboxProof.CanProve(ProcessTrustLevel.Current))
             Assert.Skip("réservé à un administrateur élevé, hors SYSTEM");
 
         ScannerSandbox.OverrideRequired = null;
