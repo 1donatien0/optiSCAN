@@ -103,8 +103,12 @@ public sealed class AmsiProviderNativeTests
             return;
         var dll = FindDll();
         if (dll == null)
+        {
+            Assert.False(RequireAmsi(), "DLL AMSI absente : scripts/build-amsi.ps1 -Require doit précéder les tests.");
             return; // DLL non compilée sur ce poste (Visual Studio C++ absent) : la CI l'exige.
+        }
 
+        Assert.True(File.Exists(dll), dll);
         var module = NativeLibrary.Load(dll);
         var getClassObject = Marshal.GetDelegateForFunctionPointer<DllGetClassObjectFn>(
             NativeLibrary.GetExport(module, "DllGetClassObject"));
@@ -193,9 +197,17 @@ public sealed class AmsiProviderNativeTests
             return IntPtr.Zero;
         var dll = FindDll();
         if (dll == null)
+        {
+            Assert.False(RequireAmsi(), "DLL AMSI absente : scripts/build-amsi.ps1 -Require doit précéder les tests.");
             return IntPtr.Zero;
+        }
+
+        Assert.Contains("optiSCAN.AmsiProvider.dll", dll, StringComparison.OrdinalIgnoreCase);
         return NativeLibrary.Load(dll);
     }
+
+    private static bool RequireAmsi() =>
+        string.Equals(Environment.GetEnvironmentVariable("OPTISCAN_REQUIRE_AMSI"), "1", StringComparison.Ordinal);
 
     private static T RequireExport<T>(IntPtr module, string name) where T : Delegate
     {

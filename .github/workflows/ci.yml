@@ -36,9 +36,16 @@ jobs:
         shell: pwsh
         run: pwsh -File scripts/fetch-runtime-deps.ps1 -RequireSignature
 
+      # Les tests natifs ne chargent la DLL que si elle existe déjà. La construire ici,
+      # avant dotnet test, pour que le job de test prouve le fournisseur réellement chargé.
+      - name: Build AMSI provider
+        shell: pwsh
+        run: pwsh -File scripts/build-amsi.ps1 -Require
+
       - name: Run tests (Release)
         env:
           OPTISCAN_REQUIRE_ENGINES: '1'
+          OPTISCAN_REQUIRE_AMSI: '1'
         run: >
           dotnet test
           --project optiSCAN.Tests/optiSCAN.Tests.csproj
