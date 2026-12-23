@@ -9,6 +9,14 @@ namespace optiSCAN.Tests;
 /// garder. Un nom de pipe ne porte aucune ACL avant sa création, et un espace de noms privé ne
 /// s'applique pas aux pipes : la seule parade est que l'hôte reprenne le nom.
 /// </summary>
+[CollectionDefinition(nameof(ProtectionPipeReclaimTests), DisableParallelization = true)]
+public sealed class ProtectionPipeReclaimCollection
+{
+}
+
+// Les serveurs de remplacement sont de vrais processus PowerShell : lancés en parallèle
+// des autres tests, ils les ralentissent et se lancent eux-mêmes trop lentement.
+[Collection(nameof(ProtectionPipeReclaimTests))]
 public sealed class ProtectionPipeReclaimTests
 {
     [Fact]
@@ -120,11 +128,17 @@ public sealed class ProtectionPipeReclaimTests
             CreateNoWindow = true,
         })!;
 
-        var until = DateTime.UtcNow.AddSeconds(20);
+        var until = DateTime.UtcNow.AddSeconds(60);
         while (!File.Exists(ready) && !process.HasExited && DateTime.UtcNow < until)
             await Task.Delay(50);
+        var isReady = File.Exists(ready);
         try { File.Delete(ready); } catch (IOException) { }
-        Assert.False(process.HasExited, "le serveur de remplacement s'est arrêté avant de tenir le nom");
+        if (!isReady || process.HasExited)
+        {
+            TryKill(process);
+            process.Dispose();
+            Assert.Fail("le serveur de remplacement n'a pas pris le nom du pipe");
+        }
         return process;
     }
 
