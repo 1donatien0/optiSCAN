@@ -75,4 +75,44 @@ public sealed class ProtectionPipeJsonFramingTests
         Assert.Equal(json.Length, text.Length);
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"Lecture trop lente : {watch.Elapsed}");
     }
+
+    [Fact]
+    public async Task Non_object_message_is_rejected_without_reparsing_each_chunk()
+    {
+        var payload = "\"" + new string('a', ProtectionPipeJsonFraming.DefaultMaxBytes - 8);
+        var bytes = Encoding.UTF8.GetBytes(payload);
+        using var stream = new MemoryStream(bytes);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var text = await ProtectionPipeJsonFraming.ReadJsonPayloadAsync(stream, cts.Token);
+        watch.Stop();
+
+        Assert.Equal(string.Empty, text);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"Rejet trop lent : {watch.Elapsed}");
+    }
+
+    [Fact]
+    public async Task Bytes_after_the_closing_brace_are_not_returned()
+    {
+        var bytes = Encoding.UTF8.GetBytes("{\"op\":\"get_status\"}garbage");
+        using var stream = new MemoryStream(bytes);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+        var text = await ProtectionPipeJsonFraming.ReadJsonPayloadAsync(stream, cts.Token);
+
+        Assert.Equal("{\"op\":\"get_status\"}", text);
+    }
+
+    [Fact]
+    public async Task Message_that_hits_the_size_limit_without_closing_is_not_returned()
+    {
+        var bytes = Encoding.UTF8.GetBytes("{" + new string('x', 64));
+        using var stream = new MemoryStream(bytes);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+        var text = await ProtectionPipeJsonFraming.ReadJsonPayloadAsync(stream, cts.Token, maxBytes: 32);
+
+        Assert.Equal(string.Empty, text);
+    }
 }
