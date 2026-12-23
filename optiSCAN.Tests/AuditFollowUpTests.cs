@@ -150,20 +150,6 @@ public sealed class AuditFollowUpTests : IDisposable
             r => owner.Equals(r.IdentityReference) && r.PipeAccessRights.HasFlag(PipeAccessRights.FullControl));
     }
 
-    [Fact]
-    public void Production_pipe_namespace_cannot_be_created_by_the_current_user()
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-
-        using var identity = WindowsIdentity.GetCurrent();
-        if (identity.IsSystem)
-            return;
-
-        Assert.False(ProtectionPipeAcl.TryCreateProtectionNamespace(out var error));
-        Assert.True(error is 5 or 1314, "erreur inattendue : " + error);
-    }
-
     // ── ProcessStartMonitor (aucun test dédié auparavant) ────────────────────────
 
     [Fact]

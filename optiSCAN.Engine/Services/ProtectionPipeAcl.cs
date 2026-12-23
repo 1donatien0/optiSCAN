@@ -6,7 +6,6 @@ using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
-using optiSCAN.Platform;
 
 namespace optiSCAN.Services;
 
@@ -63,85 +62,98 @@ internal static class ProtectionPipeAcl
         }
     }
 
-    private static IntPtr _namespaceHandle;
-    private static IntPtr _boundary;
-    private static readonly object NamespaceGate = new();
+    /// <summary>Ce qui tient le nom du pipe quand l'hôte ne peut pas créer sa première instance.</summary>
+    internal enum NameHolder
+    {
+        /// <summary>Aucun serveur : le nom est libre (il l'a été entre-temps).</summary>
+        None,
+
+        /// <summary>Un serveur tient le nom mais n'a pas pu être identifié (instances occupées, accès refusé).</summary>
+        Unidentified,
+
+        /// <summary>Le serveur est l'hôte lui-même ou un binaire optiSCAN de confiance : rien n'est fait.</summary>
+        Trusted,
+
+        /// <summary>Serveur étranger arrêté : le nom est libéré.</summary>
+        Evicted,
+
+        /// <summary>Serveur étranger identifié, mais son arrêt a été refusé (processus protégé).</summary>
+        EvictionFailed,
+    }
 
     /// <summary>
-    /// Crée l'espace de noms privé du pipe de production. Le descripteur n'accorde la
-    /// création qu'à SYSTEM : un autre processus ne peut pas prendre le nom pendant
-    /// que l'hôte redémarre. Les comptes authentifiés peuvent ouvrir l'espace pour
-    /// se connecter au pipe.
+    /// Reprend le nom du pipe à un serveur étranger (#108). Un nom de pipe ne porte aucune ACL
+    /// avant sa création : tout processus local peut le prendre pendant que l'hôte redémarre, et
+    /// <c>FILE_FLAG_FIRST_PIPE_INSTANCE</c> fait alors échouer l'hôte indéfiniment. L'hôte se
+    /// connecte en client, au niveau Identification (le serveur étranger ne peut pas usurper le
+    /// jeton SYSTEM de l'hôte), lit le PID du serveur sans rien écrire dans le pipe et, si ce
+    /// n'est pas un binaire de confiance, arrête ce processus.
     /// </summary>
-    internal static void EnsureProtectionNamespace()
+    internal static NameHolder TryReclaimName(
+        string pipeName,
+        Func<string?, bool> isTrustedImage,
+        out int holderPid,
+        out string? holderImage)
     {
-        lock (NamespaceGate)
-        {
-            if (_namespaceHandle != IntPtr.Zero)
-                return;
+        holderPid = 0;
+        holderImage = null;
+        var path = @"\\.\pipe\" + pipeName;
 
-            _boundary = CreateBoundaryDescriptor("optiSCAN.Protection", 0);
-            if (_boundary == IntPtr.Zero)
-                throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (!WaitNamedPipe(path, ProbeWaitMilliseconds))
+            return Marshal.GetLastWin32Error() == ErrorFileNotFound ? NameHolder.None : NameHolder.Unidentified;
 
-            AddBoundarySid(WellKnownSidType.LocalSystemSid);
-            AddBoundarySid(WellKnownSidType.BuiltinAdministratorsSid);
-            AddBoundarySid(WellKnownSidType.AuthenticatedUserSid);
+        using var client = CreateFile(
+            path, GenericRead, 0, IntPtr.Zero, OpenExisting, SecuritySqosPresent | SecurityIdentification, IntPtr.Zero);
+        if (client.IsInvalid)
+            return Marshal.GetLastWin32Error() == ErrorFileNotFound ? NameHolder.None : NameHolder.Unidentified;
+        if (!GetNamedPipeServerProcessId(client, out var pid) || pid == 0)
+            return NameHolder.Unidentified;
 
-            var descriptor = new RawSecurityDescriptor("D:(A;;GA;;;SY)(A;;GR;;;BA)(A;;GR;;;AU)");
-            var bytes = new byte[descriptor.BinaryLength];
-            descriptor.GetBinaryForm(bytes, 0);
-            var sd = Marshal.AllocHGlobal(bytes.Length);
-            try
-            {
-                Marshal.Copy(bytes, 0, sd, bytes.Length);
-                var attributes = new SecurityAttributes
-                {
-                    Length = Marshal.SizeOf<SecurityAttributes>(),
-                    SecurityDescriptor = sd,
-                    InheritHandle = false,
-                };
-                _namespaceHandle = CreatePrivateNamespace(ref attributes, _boundary, ProtectionIdentifiers.PipeNamespace);
-                if (_namespaceHandle == IntPtr.Zero)
-                {
-                    var error = Marshal.GetLastWin32Error();
-                    if (error == 183)
-                        _namespaceHandle = OpenPrivateNamespace(_boundary, ProtectionIdentifiers.PipeNamespace);
-                    if (_namespaceHandle == IntPtr.Zero)
-                        throw new Win32Exception(error == 0 ? Marshal.GetLastWin32Error() : error);
-                }
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(sd);
-            }
-        }
-    }
+        holderPid = (int)pid;
+        if (holderPid == Environment.ProcessId)
+            return NameHolder.Trusted;
+        holderImage = QueryImagePath(pid);
+        if (isTrustedImage(holderImage))
+            return NameHolder.Trusted;
 
-    /// <summary>Vrai si le jeton courant peut créer l'espace de noms du pipe de production.</summary>
-    internal static bool TryCreateProtectionNamespace(out int error)
-    {
+        var process = OpenProcess(ProcessTerminate, false, pid);
+        if (process == IntPtr.Zero)
+            return NameHolder.EvictionFailed;
         try
         {
-            EnsureProtectionNamespace();
-            error = 0;
-            return _namespaceHandle != IntPtr.Zero;
+            return TerminateProcess(process, 1) ? NameHolder.Evicted : NameHolder.EvictionFailed;
         }
-        catch (Win32Exception ex)
+        finally
         {
-            error = ex.NativeErrorCode;
-            return false;
+            CloseHandle(process);
         }
     }
 
-    private static void AddBoundarySid(WellKnownSidType sidType)
+    private static string? QueryImagePath(uint pid)
     {
-        var sid = new SecurityIdentifier(sidType, null);
-        var bytes = new byte[sid.BinaryLength];
-        sid.GetBinaryForm(bytes, 0);
-        if (!AddSIDToBoundaryDescriptor(ref _boundary, bytes))
-            throw new Win32Exception(Marshal.GetLastWin32Error());
+        var process = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (process == IntPtr.Zero)
+            return null;
+        try
+        {
+            var buffer = new char[1024];
+            var length = buffer.Length;
+            return QueryFullProcessImageName(process, 0, buffer, ref length) ? new string(buffer, 0, length) : null;
+        }
+        finally
+        {
+            CloseHandle(process);
+        }
     }
+
+    private const int ProbeWaitMilliseconds = 500;
+    private const int ErrorFileNotFound = 2;
+    private const uint GenericRead = 0x80000000;
+    private const uint OpenExisting = 3;
+    private const uint SecuritySqosPresent = 0x00100000;
+    private const uint SecurityIdentification = 0x00010000;
+    private const uint ProcessTerminate = 0x0001;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
 
     internal static PipeSecurity BuildPipeSecurity()
     {
@@ -172,17 +184,32 @@ internal static class ProtectionPipeAcl
         public bool InheritHandle;
     }
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr CreateBoundaryDescriptor(string name, uint flags);
+    [DllImport("kernel32.dll", EntryPoint = "WaitNamedPipeW", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WaitNamedPipe(string name, uint timeoutMilliseconds);
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFile(
+        string name, uint access, uint share, IntPtr securityAttributes, uint disposition, uint flags, IntPtr template);
 
     [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool AddSIDToBoundaryDescriptor(ref IntPtr boundary, byte[] sid);
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerProcessId(SafeFileHandle pipe, out uint processId);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr CreatePrivateNamespace(ref SecurityAttributes attributes, IntPtr boundary, string alias);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr OpenPrivateNamespace(IntPtr boundary, string alias);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+    [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, char[] name, ref int size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern SafePipeHandle CreateNamedPipe(

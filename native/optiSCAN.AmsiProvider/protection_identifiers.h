@@ -8,7 +8,7 @@
 
 namespace optiscan::ids {
 
-constexpr wchar_t kProtectionPipePath[] = L"\\\\.\\pipe\\optiSCAN\\optiSCAN_Protection";
+constexpr wchar_t kProtectionPipePath[] = L"\\\\.\\pipe\\optiSCAN_Protection";
 constexpr int kProtocolVersion = 1;
 constexpr char kProtocolVersionJson[] = "1";
 

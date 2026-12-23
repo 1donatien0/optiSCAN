@@ -73,6 +73,68 @@ public sealed class ProtectionPipeServer : IDisposable
 
     /// <summary>Vrai si la boucle a attendu sans aucune instance en écoute.</summary>
     internal bool AcceptLoopStarved => Volatile.Read(ref _starved) != 0;
+
+    private readonly bool _reclaimForeignServer;
+
+    /// <summary>Nombre de serveurs étrangers arrêtés pour reprendre le nom du pipe (tests, diagnostic).</summary>
+    internal int ForeignServersEvicted => Volatile.Read(ref _foreignServersEvicted);
+    private int _foreignServersEvicted;
+
+    /// <summary>
+    /// Le premier CreateNamedPipe a échoué : le nom est peut-être tenu par un autre processus.
+    /// Rend vrai si le nom vient d'être libéré, pour réessayer sans attendre.
+    /// </summary>
+    private bool TryReclaimPipeName(int attempt)
+    {
+        // Premier échec, puis un essai sur dix : une sonde de 500 ms au plus à chaque fois.
+        if (!_reclaimForeignServer || (attempt != 1 && attempt % 10 != 0))
+            return false;
+
+        ProtectionPipeAcl.NameHolder holder;
+        int pid;
+        string? image;
+        try
+        {
+            holder = ProtectionPipeAcl.TryReclaimName(_pipeName, IsTrustedServerImage, out pid, out image);
+        }
+        catch (Exception ex) when (!ex.IsFatal())
+        {
+            AppLogger.Warn("ProtectionPipeServer", "Reprise du nom du pipe", ex);
+            return false;
+        }
+        var who = $"PID {pid}" + (image is null ? string.Empty : $" ({PathRedaction.RedactPath(image)})");
+        switch (holder)
+        {
+            case ProtectionPipeAcl.NameHolder.Evicted:
+                Interlocked.Increment(ref _foreignServersEvicted);
+                AppLogger.Warn("ProtectionPipeServer", $"Nom du pipe tenu par un serveur étranger, {who} : processus arrêté, nom repris");
+                return true;
+            case ProtectionPipeAcl.NameHolder.EvictionFailed:
+                AppLogger.Warn("ProtectionPipeServer", $"Nom du pipe tenu par un serveur étranger, {who} : arrêt refusé");
+                return false;
+            case ProtectionPipeAcl.NameHolder.Unidentified:
+                AppLogger.Warn("ProtectionPipeServer", "Nom du pipe tenu par un serveur qui ne se laisse pas identifier (instances occupées ou accès refusé)");
+                return false;
+            default:
+                return holder == ProtectionPipeAcl.NameHolder.None;
+        }
+    }
+
+    /// <summary>Binaires optiSCAN du dossier de l'hôte : un autre hôte ou le service ne sont jamais arrêtés.</summary>
+    private static bool IsTrustedServerImage(string? image)
+    {
+        if (string.IsNullOrEmpty(image))
+            return false;
+        var own = Environment.ProcessPath;
+        if (own != null && string.Equals(image, own, StringComparison.OrdinalIgnoreCase))
+            return true;
+        var directory = Path.GetDirectoryName(own ?? AppContext.BaseDirectory);
+        if (directory is null || !string.Equals(Path.GetDirectoryName(image), directory, StringComparison.OrdinalIgnoreCase))
+            return false;
+        var name = Path.GetFileName(image);
+        return name.Equals("optiSCAN.Host.exe", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("optiSCAN.Service.exe", StringComparison.OrdinalIgnoreCase);
+    }
     private readonly Dictionary<string, (DateTime At, ProtectionPipeResponse Response)> _bufferCache = new(StringComparer.Ordinal);
     private readonly ServiceDetectionLog? _detections;
     private readonly Func<int?>? _realTimeDegradedFolders;
@@ -90,7 +152,8 @@ public sealed class ProtectionPipeServer : IDisposable
         bool enableScanPath = false,
         ServiceDetectionLog? detections = null,
         Func<int?>? realTimeDegradedFolders = null,
-        bool enableScanBuffer = false)
+        bool enableScanBuffer = false,
+        bool? reclaimForeignServer = null)
     {
         // scan_buffer : client unique, le fournisseur AMSI (natif, signé avec le reste). Ouverte
         // par l'hôte du service ; débit propre, contenu borné, résultats en cache.
@@ -105,6 +168,12 @@ public sealed class ProtectionPipeServer : IDisposable
         _orchestrator = orchestrator;
         _scanRateLimiter = scanRateLimiter ?? new IpcScanRateLimiter();
         _pipeName = pipeName ?? ProtectionPipeNames.Protection;
+        // Reprendre le nom à un serveur étranger (#108) : par défaut seulement pour le pipe de
+        // production tenu par l'hôte SYSTEM. Une interface ou un test n'arrête jamais un processus
+        // de lui-même ; un test l'active explicitement pour son propre nom de pipe.
+        _reclaimForeignServer = reclaimForeignServer
+            ?? (string.Equals(_pipeName, ProtectionPipeNames.Protection, StringComparison.Ordinal)
+                && System.Security.Principal.WindowsIdentity.GetCurrent().IsSystem);
         _shutdownTokenOverride = shutdownToken;
         _onShutdown = onShutdown;
     }
@@ -117,9 +186,6 @@ public sealed class ProtectionPipeServer : IDisposable
         _shutdownToken = _shutdownTokenOverride ?? ProtectionPipeShutdownToken.Generate();
         try { ProtectionPipeShutdownToken.Persist(_shutdownToken); }
         catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Warn("ProtectionPipeServer", "Persist shutdown token", ex); }
-
-        if (string.Equals(_pipeName, ProtectionPipeNames.Protection, StringComparison.Ordinal))
-            ProtectionPipeAcl.EnsureProtectionNamespace();
 
         _cts = new CancellationTokenSource();
         _listenTask = Task.Run(() => ListenLoopAsync(_cts.Token));
@@ -172,6 +238,10 @@ public sealed class ProtectionPipeServer : IDisposable
                         // déjà en écoute. Seul l'échec de toutes les instances retarde la boucle.
                         createFailures++;
                         AppLogger.Warn("ProtectionPipeServer", $"Création du pipe refusée (essai {createFailures})", ex);
+                        // Aucune instance à nous et la première création échoue : un autre serveur
+                        // tient sans doute le nom. Le reprendre plutôt que réessayer sans fin (#108).
+                        if (first && listeners.Count == 0 && TryReclaimPipeName(createFailures))
+                            continue;
                         break;
                     }
 

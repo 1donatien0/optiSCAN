@@ -6,7 +6,7 @@ namespace optiSCAN.Platform;
 /// <summary>Noms de pipes utilisés par les clients et le serveur. Voir <see cref="ProtectionIdentifiers"/>.</summary>
 public static class ProtectionPipeNames
 {
-    public const string Protection = ProtectionIdentifiers.PipeClientName;
+    public const string Protection = ProtectionIdentifiers.PipeName;
 }
 
 public sealed class ProtectionPipeRequest
