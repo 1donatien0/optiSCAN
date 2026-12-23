@@ -63,7 +63,7 @@ public sealed class ProtectionPipeServer : IDisposable
     internal const int SilentConnectionsPerAccount = 4;
 
     /// <summary>Délai pour le premier JSON d'une connexion muette ou en surnombre.</summary>
-    internal static readonly TimeSpan SilentFirstByteTimeout = TimeSpan.FromMilliseconds(200);
+    internal static readonly TimeSpan SilentFirstByteTimeout = TimeSpan.FromSeconds(1);
 
     /// <summary>Fenêtre pendant laquelle un compte reste limité après une rafale de connexions muettes.</summary>
     internal static readonly TimeSpan SilentSaturationCooldown = TimeSpan.FromSeconds(5);
@@ -231,7 +231,14 @@ public sealed class ProtectionPipeServer : IDisposable
                 // retenir cette boucle. Sous charge, le scan arrivait après la fin du quota.
                 handlers.Add(AcceptClientAsync(connected, ct));
                 if (handlers.Count > 128)
+                {
+                    foreach (var handler in handlers)
+                    {
+                        if (handler.IsFaulted)
+                            AppLogger.Warn("ProtectionPipeServer", "Gestionnaire de pipe en échec", handler.Exception);
+                    }
                     handlers.RemoveAll(t => t.IsCompleted);
+                }
             }
         }
         finally
@@ -272,9 +279,11 @@ public sealed class ProtectionPipeServer : IDisposable
     }
 
     /// <summary>
-    /// Compte extérieur à l'hôte. Quatre connexions muettes au plus, 200 ms pour le premier
-    /// JSON. Au-delà, un <c>scan_buffer</c> de ce compte est bloqué. Ces tâches ne comptent
-    /// pas dans le plafond des analyses, et la boucle d'écoute ne les attend pas.
+    /// Compte extérieur à l'hôte. Quatre connexions muettes au plus, 1 s pour le premier
+    /// octet. Dès ce premier octet, la connexion quitte la place muette et prend une place
+    /// d'analyse ; le reste du message dispose alors du délai de lecture habituel.
+    /// Au-delà, un <c>scan_buffer</c> de ce compte est bloqué. La boucle d'écoute n'attend
+    /// pas ces tâches.
     /// </summary>
     private async Task AcceptLimitedAsync(NamedPipeServerStream pipe, string account, CancellationToken ct)
     {
@@ -282,19 +291,22 @@ public sealed class ProtectionPipeServer : IDisposable
         var overflow = !heldSilent;
         if (overflow)
             NoteAccountSaturated(account);
+        var heldSlot = false;
+        var promoted = false;
         try
         {
-            string? text = null;
-            using (var read = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            var first = new byte[8192];
+            var firstCount = 0;
+            using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                read.CancelAfter(SilentFirstByteTimeout);
+                wait.CancelAfter(SilentFirstByteTimeout);
                 try
                 {
-                    text = await ProtectionPipeJsonFraming.ReadJsonPayloadAsync(pipe, read.Token).ConfigureAwait(false);
+                    firstCount = await pipe.ReadAsync(first, wait.Token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (!ex.IsFatal())
                 {
-                    text = null;
+                    firstCount = 0;
                     AppLogger.Debug("ProtectionPipeServer", "Connexion sans requête : " + ex.Message);
                 }
             }
@@ -305,9 +317,9 @@ public sealed class ProtectionPipeServer : IDisposable
                 heldSilent = false;
             }
 
-            if (string.IsNullOrEmpty(text))
+            if (firstCount <= 0)
             {
-                // Le JSON n'est pas arrivé dans les 200 ms. Si le compte est déjà saturé,
+                // Aucun octet dans la seconde. Si le compte est déjà saturé,
                 // répondre quand même : fermer sans octet faisait échouer le scan lent
                 // (n=0, pas de AMSI.RateLimit) sur un runner chargé.
                 if (overflow || AccountIsSaturated(account))
@@ -315,38 +327,83 @@ public sealed class ProtectionPipeServer : IDisposable
                 return;
             }
 
-            var request = JsonSerializer.Deserialize<ProtectionPipeRequest>(text, JsonOptions);
-            var scan = request?.Operation == ProtectionPipeOperations.ScanBuffer;
+            // Le premier octet est arrivé : la place muette est rendue, et la place d'analyse
+            // est prise tout de suite. Sinon un compte pourrait garder sans plafond des
+            // messages à moitié envoyés pendant tout le délai de lecture.
             var saturated = overflow || AccountIsSaturated(account);
             var atCap = Volatile.Read(ref _promoted) >= MaxConcurrentClients;
             if (saturated || atCap || !TryReserveClientSlot(account))
             {
-                if (saturated && scan)
+                // L'opération n'est pas encore connue. Un compte saturé reçoit le même
+                // verdict de limite que pour un scan_buffer, comme lorsque la lecture
+                // entière tenait dans la seconde.
+                if (saturated)
                     NoteAccountSaturated(account);
-                var response = saturated && scan
+                var refused = saturated
                     ? NoteAmsiRateLimit()
                     : ProtectionPipeResponse.Error("Trop de requêtes simultanées pour ce compte");
-                await WriteResponseAsync(pipe, response, ct, TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                await WriteResponseAsync(pipe, refused, ct, TimeSpan.FromSeconds(1)).ConfigureAwait(false);
                 return;
             }
 
+            heldSlot = true;
             Interlocked.Increment(ref _promoted);
+            promoted = true;
+
+            string? text = null;
+            using (var read = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                read.CancelAfter(RequestReadTimeout);
+                try
+                {
+                    text = await ProtectionPipeJsonFraming.ReadJsonPayloadAsync(
+                        pipe, first.AsMemory(0, firstCount), read.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!ex.IsFatal())
+                {
+                    text = null;
+                    AppLogger.Debug("ProtectionPipeServer", "Connexion sans requête : " + ex.Message);
+                }
+            }
+
+            if (string.IsNullOrEmpty(text))
+                return;
+
+            ProtectionPipeRequest? request;
+            try
+            {
+                request = JsonSerializer.Deserialize<ProtectionPipeRequest>(text, JsonOptions);
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                // La place d'analyse est déjà prise : le finally la rend.
+                AppLogger.Warn("ProtectionPipeServer", "Requête IPC", ex);
+                await WriteResponseAsync(pipe, ProtectionPipeResponse.Error("Requête refusée"), ct, ResponseWriteTimeout).ConfigureAwait(false);
+                return;
+            }
+
+            ProtectionPipeResponse response;
             try
             {
                 var verified = NamedPipeClientAccess.GetImpersonatedClientSid(pipe) ?? NamedPipeClientAccess.UnknownAccount;
-                var response = request == null
+                response = request == null
                     ? ProtectionPipeResponse.Error("Requête refusée")
                     : Dispatch(request, pipe, verified);
-                await WriteResponseAsync(pipe, response, ct, ResponseWriteTimeout).ConfigureAwait(false);
             }
-            finally
+            catch (Exception ex) when (!ex.IsFatal())
             {
-                Interlocked.Decrement(ref _promoted);
-                ReleaseClientSlot(account);
+                AppLogger.Warn("ProtectionPipeServer", "Requête IPC", ex);
+                response = ProtectionPipeResponse.Error("Requête refusée");
             }
+
+            await WriteResponseAsync(pipe, response, ct, ResponseWriteTimeout).ConfigureAwait(false);
         }
         finally
         {
+            if (promoted)
+                Interlocked.Decrement(ref _promoted);
+            if (heldSlot)
+                ReleaseClientSlot(account);
             if (heldSilent)
                 EndSilent(account);
             await DisposePipeAsync(pipe).ConfigureAwait(false);
@@ -519,20 +576,8 @@ public sealed class ProtectionPipeServer : IDisposable
             response = ProtectionPipeResponse.Error("Requête refusée");
         }
 
-        var outBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(response, JsonOptions));
-        // Un client qui ne lit pas sa réponse ne garde pas une place d'écoute indéfiniment.
-        using var writeDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        writeDeadline.CancelAfter(ResponseWriteTimeout);
-        try
-        {
-            await pipe.WriteAsync(outBytes, writeDeadline.Token).ConfigureAwait(false);
-            await pipe.FlushAsync(writeDeadline.Token).ConfigureAwait(false);
-            await WaitForClientReadAsync(pipe, writeDeadline.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            AppLogger.Debug("ProtectionPipeServer", "Réponse abandonnée : le client ne lit pas");
-        }
+        // Un client qui ne lit pas sa réponse, ou qui part avant de la lire, ne fait pas échouer la tâche.
+        await WriteResponseAsync(pipe, response, ct, ResponseWriteTimeout).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -558,8 +603,40 @@ public sealed class ProtectionPipeServer : IDisposable
         }
     }
 
+#if OPTISCAN_TEST_HOOKS
+    internal bool ThrowOnNextDispatch { get; set; }
+
+    internal int PromotedNow => Volatile.Read(ref _promoted);
+
+    internal int SilentNow(string account)
+    {
+        lock (_silentByAccount)
+        {
+            _silentByAccount.TryGetValue(account, out var used);
+            return used;
+        }
+    }
+
+    internal int SlotsNow(string account)
+    {
+        lock (_slotsByAccount)
+        {
+            _slotsByAccount.TryGetValue(account, out var used);
+            return used;
+        }
+    }
+#endif
+
     private ProtectionPipeResponse Dispatch(ProtectionPipeRequest request, NamedPipeServerStream pipe, string account)
     {
+#if OPTISCAN_TEST_HOOKS
+        if (ThrowOnNextDispatch)
+        {
+            ThrowOnNextDispatch = false;
+            throw new InvalidOperationException("échec injecté dans Dispatch");
+        }
+#endif
+
         // Client absent du champ "proto" = client historique (v1). Un client plus récent que le
         // serveur est refusé explicitement plutôt que mal interprété.
         var clientProto = request.ProtocolVersion ?? 1;
@@ -817,113 +894,74 @@ public sealed class ProtectionPipeServer : IDisposable
 
     private bool AmsiDegradedNow() => DateTime.UtcNow.Ticks < Volatile.Read(ref _amsiDegradedUntilTicks);
 
+    private static readonly System.Text.Encoding Utf16LeLenient =
+        new System.Text.UnicodeEncoding(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: false);
+
     /// <summary>
-    /// PowerShell et les hôtes de scripts soumettent leur texte en UTF-16LE. Les signatures ClamAV
-    /// et la plupart des règles YARA visent le texte ASCII/UTF-8 : un contenu reconnu comme
-    /// UTF-16LE (BOM, ou structure de texte UTF-16LE) est analysé en UTF-8. Tout autre contenu est
-    /// analysé tel quel.
+    /// PowerShell et les hôtes de scripts soumettent leur texte en UTF-16LE, alors que les signatures
+    /// ClamAV et la plupart des règles YARA visent le texte ASCII/UTF-8. Un contenu qui ressemble à
+    /// du UTF-16LE (BOM, ou texte décodé plausible) est analysé sous ses deux formes : les octets
+    /// reçus, suivis d'un saut de ligne et de leur conversion UTF-8. Les octets d'origine restent
+    /// donc toujours analysés : une détection erronée ne coûte que de la place, jamais de la
+    /// couverture (les règles YARA « wide » et les signatures binaires voient le contenu réel), et
+    /// un contenu piégé pour tromper la détection n'échappe pas à l'analyse brute.
+    /// Un contenu qui ne ressemble pas à du UTF-16LE est rendu tel quel (même instance).
     /// </summary>
     internal static byte[] NormalizeAmsiText(byte[] bytes)
     {
         if (bytes.Length < 4)
             return bytes;
-        var start = 0;
-        var hasBom = bytes[0] == 0xFF && bytes[1] == 0xFE;
-        if (hasBom)
-            start = 2;
-        else if (!LooksLikeUtf16LeText(bytes))
-            return bytes;
-
-        var length = bytes.Length - start;
-        if (length % 2 != 0)
-            length--; // décoder tout sauf le dernier octet
+        var start = bytes[0] == 0xFF && bytes[1] == 0xFE ? 2 : 0;
+        var length = (bytes.Length - start) & ~1; // un octet final orphelin n'est pas décodé
         if (length < 2)
             return bytes;
-        var text = new System.Text.UnicodeEncoding(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: false)
-            .GetString(bytes, start, length);
-        return System.Text.Encoding.UTF8.GetBytes(text);
+
+        var text = Utf16LeLenient.GetString(bytes, start, length);
+        if (start == 0 && !LooksLikeUtf16Text(text))
+            return bytes;
+
+        var utf8 = System.Text.Encoding.UTF8.GetBytes(text);
+        var combined = new byte[bytes.Length + 1 + utf8.Length];
+        bytes.CopyTo(combined, 0);
+        combined[bytes.Length] = (byte)'\n';
+        utf8.CopyTo(combined, bytes.Length + 1);
+        return combined;
     }
 
-    private static bool LooksLikeUtf16LeText(byte[] bytes)
+    /// <summary>
+    /// Vrai si <paramref name="decoded"/> (les octets lus comme UTF-16LE) ressemble à du texte :
+    /// au moins une unité ASCII imprimable ou de mise en page (un texte ASCII brut lu en UTF-16 n'en
+    /// produit jamais, faute d'octet nul), et au plus 10 % d'unités suspectes (contrôles, caractère
+    /// de remplacement d'une paire coupée, zone privée, non attribué), une seule tolérée pour un
+    /// texte court. Le texte peut être majoritairement non latin (cyrillique, grec, CJK…).
+    /// </summary>
+    internal static bool LooksLikeUtf16Text(string decoded)
     {
-        var pairCount = bytes.Length / 2;
-        if (pairCount < 2)
-            return false;
-
-        const int windowPairs = 256;
-        int asciiText = 0;
-        int badAscii = 0;
-        int zeroLo = 0;
-        int badOther = 0;
-        int surrogates = 0;
-        int sampled = 0;
-
-        Span<int> starts = stackalloc int[5];
-        starts[0] = 0;
-        starts[1] = Math.Max(0, pairCount / 4 - windowPairs / 2);
-        starts[2] = Math.Max(0, pairCount / 2 - windowPairs / 2);
-        starts[3] = Math.Max(0, (pairCount * 3) / 4 - windowPairs / 2);
-        starts[4] = Math.Max(0, pairCount - windowPairs);
-
-        int lastEnd = 0;
-        for (int w = 0; w < starts.Length; w++)
+        int ascii = 0, suspicious = 0, units = 0;
+        foreach (var rune in decoded.EnumerateRunes())
         {
-            int startPair = starts[w];
-            int endPair = Math.Min(pairCount, startPair + windowPairs);
-            if (startPair < lastEnd)
-                startPair = lastEnd;
-            if (startPair >= endPair)
-                continue;
-            for (int p = startPair; p < endPair; p++)
+            units++;
+            var value = rune.Value;
+            if (value is 0x09 or 0x0A or 0x0D || value is >= 0x20 and <= 0x7E)
             {
-                int i = p * 2;
-                byte lo = bytes[i];
-                byte hi = bytes[i + 1];
-                var cu = (char)(lo | (hi << 8));
-                if (char.IsSurrogate(cu))
-                {
-                    // paire (ou moitié) de substitution : unité de texte légitime, jamais U+XX00
-                    surrogates++;
-                }
-                else if (hi == 0)
-                {
-                    if (lo == 0x09 || lo == 0x0A || lo == 0x0D || (lo >= 0x20 && lo <= 0x7E) || lo >= 0xA0)
-                        asciiText++;
-                    else
-                        badAscii++; // NUL, contrôles C0, DEL, contrôles C1
-                }
-                else if (lo == 0)
-                {
-                    zeroLo++; // unité U+XX00, rare dans du texte
-                    if (char.IsControl(cu))
-                        badOther++;
-                }
-                else if (char.IsControl(cu))
-                {
-                    badOther++;
-                }
-                sampled++;
+                ascii++;
+                continue;
             }
-            lastEnd = endPair;
+            switch (System.Text.Rune.GetUnicodeCategory(rune))
+            {
+                case System.Globalization.UnicodeCategory.Control:
+                case System.Globalization.UnicodeCategory.PrivateUse:
+                case System.Globalization.UnicodeCategory.OtherNotAssigned:
+                case System.Globalization.UnicodeCategory.Surrogate:
+                    suspicious++;
+                    break;
+                default:
+                    if (value == 0xFFFD)
+                        suspicious++;
+                    break;
+            }
         }
-
-        if (sampled < 2)
-            return false;
-        // L'ASCII brut lu comme UTF-16LE ne contient jamais d'octet nul ; un vrai texte UTF-16LE
-        // contient des unités ASCII (espace, retour ligne, ponctuation, mots-clés) à octet haut nul.
-        // Les surrogates ne sont pas des unités ASCII : la borne porte sur les unités restantes,
-        // sinon un court texte UTF-16 contenant une paire coupée serait rejeté.
-        var minAscii = Math.Min(4, sampled - surrogates);
-        if (asciiText < minAscii)
-            return false;
-        if ((zeroLo + badAscii) > sampled * 0.10)
-            return false;
-        if (badOther > sampled * 0.05)
-            return false;
-        // Soit une part notable d'ASCII, soit un texte quasi propre (préfixe non-latin + commandes ASCII).
-        var cleanText = (zeroLo + badAscii) <= sampled * 0.02 && badOther <= sampled * 0.02;
-        var ratioOk = asciiText >= sampled * 0.05;
-        return ratioOk || cleanText;
+        return ascii > 0 && suspicious <= Math.Max(1, units / 10);
     }
 
     /// <summary>Nom de la copie : seules les extensions envoyées par le fournisseur sont gardées.</summary>

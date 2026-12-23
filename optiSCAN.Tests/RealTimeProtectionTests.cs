@@ -116,7 +116,7 @@ public sealed class RealTimeProtectionTests
   }
 
   [Fact]
-  public void Start_without_watchable_folder_leaves_no_cache_cleanup_timer()
+  public void Start_without_watchable_folder_leaves_cache_cleanup_disarmed()
   {
     var orch = new ScanOrchestrator(new FakeClam(), new FakeYara());
     var rtp = new RealTimeProtection(orch, new QuarantineManager(), new NotificationService());
@@ -126,11 +126,11 @@ public sealed class RealTimeProtectionTests
     {
       rtp.Start(new[] { missing });
       Assert.False(rtp.IsEnabled);
-      Assert.Null(GetCacheCleanupTimer(rtp));
+      Assert.False(rtp.CacheCleanupArmed);
 
       rtp.Start(new[] { missing });
       Assert.False(rtp.IsEnabled);
-      Assert.Null(GetCacheCleanupTimer(rtp));
+      Assert.False(rtp.CacheCleanupArmed);
     }
     finally
     {
@@ -139,7 +139,7 @@ public sealed class RealTimeProtectionTests
   }
 
   [Fact]
-  public void Start_again_after_protection_dropped_disposes_previous_cache_cleanup_timer()
+  public void Restarting_after_protection_dropped_reuses_the_single_cache_cleanup_timer()
   {
     var dir = Path.Combine(Path.GetTempPath(), "optiscan_rtp_timer_" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(dir);
@@ -148,18 +148,18 @@ public sealed class RealTimeProtectionTests
 
     try
     {
+      var timer = GetCacheCleanupTimer(rtp);
       rtp.Start(new[] { dir });
       Assert.True(rtp.IsEnabled);
-      var first = Assert.IsType<System.Threading.Timer>(GetCacheCleanupTimer(rtp));
+      Assert.True(rtp.CacheCleanupArmed);
 
       // Dernier watcher perdu : la protection retombe à l'arrêt sans passer par Stop().
       SetIsEnabled(rtp, false);
       rtp.Start(new[] { dir });
 
       Assert.True(rtp.IsEnabled);
-      var second = Assert.IsType<System.Threading.Timer>(GetCacheCleanupTimer(rtp));
-      Assert.NotSame(first, second);
-      AssertTimerDisposed(first);
+      Assert.True(rtp.CacheCleanupArmed);
+      Assert.Same(timer, GetCacheCleanupTimer(rtp));
     }
     finally
     {
@@ -169,32 +169,37 @@ public sealed class RealTimeProtectionTests
   }
 
   [Fact]
-  public void Stop_disposes_cache_cleanup_timer()
+  public void Stop_disarms_and_Dispose_releases_the_cache_cleanup_timer()
   {
     var dir = Path.Combine(Path.GetTempPath(), "optiscan_rtp_stop_" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(dir);
     var orch = new ScanOrchestrator(new FakeClam(), new FakeYara());
     var rtp = new RealTimeProtection(orch, new QuarantineManager(Path.Combine(dir, "q")), new NotificationService());
+    var timer = GetCacheCleanupTimer(rtp);
 
     try
     {
       rtp.Start(new[] { dir });
-      var timer = Assert.IsType<System.Threading.Timer>(GetCacheCleanupTimer(rtp));
+      Assert.True(rtp.CacheCleanupArmed);
 
       rtp.Stop();
+      Assert.False(rtp.CacheCleanupArmed);
 
-      Assert.Null(GetCacheCleanupTimer(rtp));
-      AssertTimerDisposed(timer);
+      rtp.Start(new[] { dir });
+      Assert.True(rtp.CacheCleanupArmed);
     }
     finally
     {
       rtp.Dispose();
       try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
     }
+
+    Assert.False(rtp.CacheCleanupArmed);
+    AssertTimerDisposed(timer);
   }
 
   [Fact]
-  public async Task Last_watcher_recovery_failure_disposes_cache_cleanup_timer()
+  public async Task Last_watcher_recovery_failure_disarms_cache_cleanup()
   {
     if (!OperatingSystem.IsWindows())
       return;
@@ -208,7 +213,7 @@ public sealed class RealTimeProtectionTests
     try
     {
       rtp.Start(new[] { dir });
-      var timer = Assert.IsType<System.Threading.Timer>(GetCacheCleanupTimer(rtp));
+      Assert.True(rtp.CacheCleanupArmed);
       var watcher = GetSingleWatcher(rtp);
 
       var method = typeof(RealTimeProtection).GetMethod(
@@ -219,8 +224,7 @@ public sealed class RealTimeProtectionTests
       await recovery;
 
       Assert.False(rtp.IsEnabled);
-      Assert.Null(GetCacheCleanupTimer(rtp));
-      AssertTimerDisposed(timer);
+      Assert.False(rtp.CacheCleanupArmed);
     }
     finally
     {
@@ -270,13 +274,13 @@ public sealed class RealTimeProtectionTests
     }
   }
 
-  private static System.Threading.Timer? GetCacheCleanupTimer(RealTimeProtection rtp)
+  private static System.Threading.Timer GetCacheCleanupTimer(RealTimeProtection rtp)
   {
     var field = typeof(RealTimeProtection).GetField(
         "_cacheCleanupTimer",
         System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
     Assert.NotNull(field);
-    return (System.Threading.Timer?)field!.GetValue(rtp);
+    return Assert.IsType<System.Threading.Timer>(field!.GetValue(rtp));
   }
 
   private static void SetIsEnabled(RealTimeProtection rtp, bool value)

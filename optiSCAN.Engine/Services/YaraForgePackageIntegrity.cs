@@ -9,14 +9,11 @@ namespace optiSCAN.Services;
 /// <summary>
 /// Vérification et extraction des paquets YARA-Forge.
 /// <para>
-/// L'asset core est accepté uniquement pour une release et une empreinte approuvées dans le code.
-/// Le digest GitHub doit aussi correspondre à cette liste locale ; plafonds de téléchargement et
-/// de décompression, extraction confinée au dossier de règles via un dossier temporaire.
-/// Une nouvelle release nécessite une mise à jour optiSCAN qui approuve explicitement son empreinte.
-/// L'étiquette épinglée est une date (aaaammjj). optiSCAN ne suit pas les publications hebdomadaires
-/// de YARA-Forge : tant que cette empreinte n'est pas remplacée dans le code, seule cette publication
-/// est installée, et une publication plus récente est refusée. Le renouvellement change ensemble
-/// l'étiquette, la taille et le SHA-256.
+/// L'asset core est accepté pour la release épinglée dans le code, ou pour celle qu'un
+/// manifeste signé approuve. Le digest GitHub doit correspondre à cette approbation ;
+/// plafonds de téléchargement et de décompression, extraction confinée au dossier de règles.
+/// Sans manifeste valide, seule la publication épinglée est installée. L'étiquette est une
+/// date (aaaammjj). Une publication plus récente que l'approbation en cours est refusée.
 /// </para>
 /// </summary>
 internal static class YaraForgePackageIntegrity
@@ -32,9 +29,9 @@ internal static class YaraForgePackageIntegrity
     private const string AllowedHost = "github.com";
     private const string AllowedPathPrefix = "/YARAHQ/yara-forge/releases/download/";
     internal const string TrustedTag = "20261026";
-    private const string TrustedAssetName = "yara-forge-rules-core.zip";
-    private const long TrustedAssetSize = 1_744_047;
-    private const string TrustedSha256Hex = "95ff046c4250e8965928f467dda61621a2c776dd02f40a375a829d60a4e92e13";
+    internal const string TrustedAssetName = "yara-forge-rules-core.zip";
+    internal const long TrustedAssetSize = 1_744_047;
+    internal const string TrustedSha256Hex = "95ff046c4250e8965928f467dda61621a2c776dd02f40a375a829d60a4e92e13";
 
     /// <summary>
     /// Release interrogée : celle qui est épinglée, jamais « latest ». Avec « latest », chaque
@@ -48,12 +45,23 @@ internal static class YaraForgePackageIntegrity
     /// métadonnées retournées par GitHub sont conformes à l'empreinte approuvée localement.
     /// </summary>
     public static bool TryGetTrustedExpectedDigest(
-        string? tagName, string? assetName, JsonNode? asset, out long? size, out byte[]? sha256)
+        string? tagName, string? assetName, JsonNode? asset, out long? size, out byte[]? sha256) =>
+        TryGetApprovedDigest(PinnedApproval(), tagName, assetName, asset, out size, out sha256);
+
+    internal static YaraForgeApprovedPackage PinnedApproval() => YaraForgeManifest.PinnedPackage();
+
+    internal static bool TryGetApprovedDigest(
+        YaraForgeApprovedPackage approved,
+        string? tagName,
+        string? assetName,
+        JsonNode? asset,
+        out long? size,
+        out byte[]? sha256)
     {
         size = null;
         sha256 = null;
-        if (!string.Equals(tagName, TrustedTag, StringComparison.Ordinal)
-            || !string.Equals(assetName, TrustedAssetName, StringComparison.Ordinal)
+        if (!string.Equals(tagName, approved.Tag, StringComparison.Ordinal)
+            || !string.Equals(assetName, approved.Asset, StringComparison.Ordinal)
             || asset is null)
             return false;
 
@@ -64,16 +72,15 @@ internal static class YaraForgePackageIntegrity
             return false;
 
         if (!TryGetExpectedDigest(asset, out var reportedSize, out var reportedSha256)
-            || reportedSize != TrustedAssetSize
+            || reportedSize != approved.Size
             || reportedSha256 is not { Length: 32 })
             return false;
 
-        var trustedSha256 = Convert.FromHexString(TrustedSha256Hex);
-        if (!CryptographicOperations.FixedTimeEquals(reportedSha256, trustedSha256))
+        if (!CryptographicOperations.FixedTimeEquals(reportedSha256, approved.Sha256))
             return false;
 
-        size = TrustedAssetSize;
-        sha256 = trustedSha256;
+        size = approved.Size;
+        sha256 = approved.Sha256;
         return true;
     }
 
@@ -120,7 +127,10 @@ internal static class YaraForgePackageIntegrity
 
     /// <summary>URL de téléchargement attendue pour un asset YARA-Forge.</summary>
     public static bool IsAllowedDownloadUrl(string? url, string? tagName, string? assetName) =>
-        string.Equals(tagName, TrustedTag, StringComparison.Ordinal)
+        IsAllowedDownloadUrl(url, tagName, assetName, TrustedTag);
+
+    internal static bool IsAllowedDownloadUrl(string? url, string? tagName, string? assetName, string approvedTag) =>
+        string.Equals(tagName, approvedTag, StringComparison.Ordinal)
         && string.Equals(assetName, TrustedAssetName, StringComparison.Ordinal)
         && Uri.TryCreate(url, UriKind.Absolute, out var uri)
         && uri.Scheme == Uri.UriSchemeHttps
@@ -129,7 +139,7 @@ internal static class YaraForgePackageIntegrity
         && string.IsNullOrEmpty(uri.Query)
         && string.IsNullOrEmpty(uri.Fragment)
         && string.Equals(uri.Host, AllowedHost, StringComparison.OrdinalIgnoreCase)
-        && string.Equals(uri.AbsolutePath, AllowedPathPrefix + TrustedTag + "/" + TrustedAssetName, StringComparison.Ordinal);
+        && string.Equals(uri.AbsolutePath, AllowedPathPrefix + approvedTag + "/" + TrustedAssetName, StringComparison.Ordinal);
 
     /// <summary>Taille et SHA-256 exigés (plus de validation « magic PK seul »).</summary>
     public static bool Validate(byte[] zipBytes, long? expectedSize, byte[]? expectedSha256)

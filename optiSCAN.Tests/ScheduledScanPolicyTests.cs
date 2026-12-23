@@ -47,20 +47,51 @@ public sealed class ScheduledScanPolicyTests
     }
 
     [Theory]
-    [InlineData((int)ScanType.FullScan, ScanType.FullScan)]
-    [InlineData((int)ScanType.QuickScan, ScanType.QuickScan)]
-    public void ResolveRequestedScanType_decodes_the_ipc_mode(int requested, ScanType expected)
+    [InlineData((long)ScanType.FullScan, ScanType.FullScan)]
+    [InlineData((long)ScanType.QuickScan, ScanType.QuickScan)]
+    public void ResolveRequestedScanType_decodes_the_ipc_mode(long requested, ScanType expected)
     {
         Assert.Equal(expected, ScheduledScanPolicy.ResolveRequestedScanType(requested));
     }
 
     [Theory]
-    [InlineData((int)ScanType.File)]
-    [InlineData((int)ScanType.Folder)]
+    [InlineData((long)ScanType.File)]
+    [InlineData((long)ScanType.Folder)]
     [InlineData(999)]
-    public void ResolveRequestedScanType_rejects_unsupported_modes(int requested)
+    [InlineData(-1)]
+    [InlineData(0x1_0000_0001L)]   // wParam 64 bits dont les 32 bits bas valent FullScan
+    [InlineData(long.MaxValue)]
+    public void ResolveRequestedScanType_rejects_unsupported_modes(long requested)
     {
         Assert.Null(ScheduledScanPolicy.ResolveRequestedScanType(requested));
+    }
+
+    [Theory]
+    [InlineData(ScheduledScanDecision.Start, null, ScanType.FullScan, ScheduledScanOutcome.Started)]
+    [InlineData(ScheduledScanDecision.SkipBecauseScanRunning, ScanType.FullScan, ScanType.FullScan, ScheduledScanOutcome.AlreadyCovered)]
+    [InlineData(ScheduledScanDecision.SkipBecauseScanRunning, ScanType.FullScan, ScanType.QuickScan, ScheduledScanOutcome.AlreadyCovered)]
+    [InlineData(ScheduledScanDecision.SkipBecauseScanRunning, ScanType.QuickScan, ScanType.QuickScan, ScheduledScanOutcome.AlreadyCovered)]
+    [InlineData(ScheduledScanDecision.SkipBecauseScanRunning, ScanType.QuickScan, ScanType.FullScan, ScheduledScanOutcome.Deferred)]
+    [InlineData(ScheduledScanDecision.SkipBecauseScanRunning, ScanType.Folder, ScanType.FullScan, ScheduledScanOutcome.Deferred)]
+    [InlineData(ScheduledScanDecision.PostponeForGameMode, null, ScanType.FullScan, ScheduledScanOutcome.Deferred)]
+    public void Resolve_defers_unless_the_running_scan_covers_the_request(
+        ScheduledScanDecision decision, ScanType? running, ScanType requested, ScheduledScanOutcome expected) =>
+        Assert.Equal(expected, ScheduledScanPolicy.Resolve(decision, running, requested));
+
+    [Theory]
+    [InlineData(null, ScanType.QuickScan, ScanType.QuickScan)]
+    [InlineData(ScanType.QuickScan, ScanType.FullScan, ScanType.FullScan)]
+    [InlineData(ScanType.FullScan, ScanType.QuickScan, ScanType.FullScan)]
+    public void Pending_requests_merge_with_full_scan_winning(ScanType? pending, ScanType requested, ScanType expected) =>
+        Assert.Equal(expected, ScheduledScanPolicy.MergePending(pending, requested));
+
+    [Fact]
+    public void Deferred_request_expires_after_the_maximum_delay()
+    {
+        var since = new DateTime(2026, 12, 19, 2, 0, 0, DateTimeKind.Utc);
+        Assert.False(ScheduledScanPolicy.HasExpired(since, since + ScheduledScanPolicy.MaxDeferral - TimeSpan.FromMinutes(1)));
+        Assert.True(ScheduledScanPolicy.HasExpired(since, since + ScheduledScanPolicy.MaxDeferral));
+        Assert.True(ScheduledScanPolicy.RetryInterval < ScheduledScanPolicy.MaxDeferral);
     }
 
     [Theory]

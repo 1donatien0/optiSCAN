@@ -191,8 +191,8 @@ namespace optiSCAN
                 // Instance élevée lancée par l'interface pour un réglage qui réduit la protection.
                 ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 base.OnStartup(e);
-                HostPolicyStore.PushFromElevatedProcess(HeadlessScanArguments.GetPushHostPolicyArgument(e.Args));
-                Shutdown();
+                var pushed = HostPolicyStore.PushFromElevatedProcess(HeadlessScanArguments.GetPushHostPolicyArgument(e.Args));
+                Shutdown(pushed ? 0 : 1);
                 return;
             }
 
@@ -308,9 +308,9 @@ namespace optiSCAN
                 || headlessMode == HeadlessScanArguments.Mode.ServiceHost;
 
             base.OnStartup(e);
-            // Réparer au démarrage les entrées Run clairement cassées (DLL ou fichier
-            // manquant) ; les entrées valides (autre chemin) sont laissées seules.
-            AutoStartRegistration.IsRegisteredAndRepair();
+            // Réparer au démarrage une entrée Run clairement cassée (DLL ou fichier
+            // manquant) ; une entrée valide vers un autre chemin est laissée seule.
+            AutoStartRegistration.RepairIfBroken();
             // Thème : ThemeManager.Initialize() dans MainWindow (avant InitializeComponent).
             // Fenêtre principale : seulement ici, après le contrôle d'instance unique (une seconde
             // instance réveille la première sans ouvrir de fenêtre). La session garde la masque

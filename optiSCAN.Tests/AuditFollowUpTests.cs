@@ -230,12 +230,21 @@ public sealed class AuditFollowUpTests : IDisposable
             new QuarantineManager(Path.Combine(_root, "q")),
             new NotificationService());
 
-        var startTask = Task.Run(monitor.Start);
-        var stopTask = Task.Run(monitor.Stop);
+        // Starts et Stops concurrents : jamais d'exception, jamais deux abonnements, et l'état final
+        // ne dépend que du dernier appel.
+        var calls = Enumerable.Range(0, 24)
+            .Select(i => Task.Run(i % 2 == 0 ? monitor.Start : monitor.Stop))
+            .ToArray();
+        await Task.WhenAll(calls);
 
-        await Task.WhenAll(startTask, stopTask);
+        monitor.Stop();
+        Assert.False(monitor.IsRunning);
 
-        Assert.True(monitor.InflightCount >= 0);
+        monitor.Dispose();
+        monitor.Start();
+        Assert.False(monitor.IsRunning);
+        monitor.Stop();
+        monitor.Dispose();
     }
 
     // ── M12 : listes de menaces publiées jamais modifiées sur place ──────────────

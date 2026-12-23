@@ -20,7 +20,11 @@ namespace optiSCAN.Services
         private readonly object _watcherEventGate = new();
         private readonly object _recentCacheGate = new();
         // Timer dédié au nettoyage périodique du cache, même si le watcher ne reçoit pas d'événements.
-        private System.Threading.Timer? _cacheCleanupTimer;
+        // Un seul timer pour toute la vie de l'instance, créé en sommeil : Start l'arme, Stop et la
+        // perte du dernier dossier surveillé le désarment, Dispose le libère. Aucun Start ne peut
+        // donc en laisser un ancien tourner, et aucune course création/libération n'existe.
+        private readonly System.Threading.Timer _cacheCleanupTimer;
+        private static readonly TimeSpan CacheCleanupPeriod = TimeSpan.FromMinutes(5);
         private CancellationTokenSource? _watcherRecoveryLifetime;
         private volatile bool _isEnabled;
         private volatile bool _disposed;
@@ -178,6 +182,11 @@ namespace optiSCAN.Services
             _watchers = new List<FileSystemWatcher>();
             _scanSemaphore = new SemaphoreSlim(MaxConcurrentScans);
             _watcherRecoveryCooldownMilliseconds = Math.Max(0, watcherRecoveryCooldownMilliseconds);
+            _cacheCleanupTimer = new System.Threading.Timer(
+                _ => { try { CleanupRecentCache(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* tour suivant */ } },
+                state: null,
+                dueTime: Timeout.InfiniteTimeSpan,
+                period: Timeout.InfiniteTimeSpan);
         }
 
         /// <summary>
@@ -211,21 +220,10 @@ namespace optiSCAN.Services
                 lock (_watchers)
                     _isEnabled = !_disposed && _isEnabled && _watchers.Count > 0;
 
-                // Cleanup périodique du cache : toutes les 5 min, on supprime les
-                // entrées de plus de 5 min. Indépendant de l'arrivée d'événements,
-                // ce qui évite la croissance silencieuse du cache si la machine reste inactive.
-                // Créé seulement si la protection démarre vraiment, et l'ancien timer est
-                // libéré sous le même verrou que _isEnabled pour que Stop() ne puisse pas
-                // en manquer un : sinon il survivrait à chaque Start() sans Stop().
-                DisposeCacheCleanupTimerUnderLock();
-                if (_isEnabled)
-                {
-                    _cacheCleanupTimer = new System.Threading.Timer(
-                        _ => { try { CleanupRecentCache(); } catch (Exception ignored) when (!ignored.IsFatal()) { /* swallow */ } },
-                        state: null,
-                        dueTime: TimeSpan.FromMinutes(5),
-                        period: TimeSpan.FromMinutes(5));
-                }
+                // Nettoyage périodique du cache des chemins récents (entrées de plus de 5 min),
+                // indépendant de l'arrivée d'événements : le cache ne grossit pas sur une machine
+                // inactive. Armé seulement si au moins un dossier est réellement surveillé.
+                ArmCacheCleanupUnderLock(_isEnabled);
             }
             WriteLog(_isEnabled
                 ? $"Surveillance temps réel activée ({_watchers.Count} dossier(s) surveillé(s))"
@@ -244,7 +242,7 @@ namespace optiSCAN.Services
                 _isEnabled = false;
                 _watcherRecoveryLifetime?.Cancel();
                 _watcherRecoveryStates.Clear();
-                DisposeCacheCleanupTimerUnderLock();
+                ArmCacheCleanupUnderLock(false);
             }
             ClearHealthIssues();
 
@@ -268,14 +266,28 @@ namespace optiSCAN.Services
         }
 
         /// <summary>
-        /// Libère le timer de nettoyage du cache. À appeler sous <see cref="_watcherEventGate"/> :
-        /// c'est le verrou qui protège l'assignation du champ dans <see cref="Start(IEnumerable{string})"/>,
-        /// sans lui <see cref="Stop"/> pourrait libérer un timer que <see cref="Start"/> remplace juste après.
+        /// Arme ou désarme le nettoyage périodique du cache. Appelé sous <see cref="_watcherEventGate"/>,
+        /// le verrou qui protège <c>_isEnabled</c> : l'état du timer suit toujours celui de la protection.
+        /// Après <see cref="Dispose"/>, sans effet (le timer est libéré).
         /// </summary>
-        private void DisposeCacheCleanupTimerUnderLock()
+        private void ArmCacheCleanupUnderLock(bool armed)
         {
-            _cacheCleanupTimer?.Dispose();
-            _cacheCleanupTimer = null;
+            if (_cacheCleanupDisposed)
+                return;
+            _cacheCleanupArmed = armed;
+            if (armed)
+                _cacheCleanupTimer.Change(CacheCleanupPeriod, CacheCleanupPeriod);
+            else
+                _cacheCleanupTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+
+        private bool _cacheCleanupDisposed;
+        private bool _cacheCleanupArmed;
+
+        /// <summary>Vrai si le nettoyage périodique du cache est armé (tests).</summary>
+        internal bool CacheCleanupArmed
+        {
+            get { lock (_watcherEventGate) return _cacheCleanupArmed; }
         }
 
         private FileSystemWatcher? AddWatcher(string path)
@@ -769,10 +781,10 @@ namespace optiSCAN.Services
                     {
                         lock (_watchers)
                             _isEnabled = _watchers.Count > 0;
-                        // Plus aucun dossier surveillé : la protection est arrêtée, le timer
-                        // de nettoyage ne doit pas continuer à tourner pour autant.
+                        // Plus aucun dossier surveillé : la protection est arrêtée, le nettoyage
+                        // périodique aussi.
                         if (!_isEnabled)
-                            DisposeCacheCleanupTimerUnderLock();
+                            ArmCacheCleanupUnderLock(false);
                     }
                     WriteLog($"Surveillance non rétablie : {PathRedaction.RedactPath(path)}");
                     SetHealthIssue(path, $"surveillance non rétablie : {PathRedaction.RedactPath(path)}");
@@ -1067,6 +1079,12 @@ namespace optiSCAN.Services
                 _disposed = true;
             }
             Stop();
+            lock (_watcherEventGate)
+            {
+                _cacheCleanupDisposed = true;
+                _cacheCleanupArmed = false;
+                _cacheCleanupTimer.Dispose();
+            }
 
             // Les callbacks et rattrapages sont bornés et comptés. Attendre leur fin avant
             // de libérer le sémaphore évite une utilisation après Dispose.
