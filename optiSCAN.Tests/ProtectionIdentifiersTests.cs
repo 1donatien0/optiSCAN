@@ -47,7 +47,7 @@ public sealed class ProtectionIdentifiersTests
     {
         Assert.Equal(ProtectionIdentifiers.ServiceName, PlatformProtectionBootstrap.ServiceName);
         Assert.Equal(ProtectionIdentifiers.ServiceDisplayName, PlatformProtectionBootstrap.ServiceDisplayName);
-        Assert.Equal(ProtectionIdentifiers.PipeName, ProtectionPipeNames.Protection);
+        Assert.Equal(ProtectionIdentifiers.PipeClientName, ProtectionPipeNames.Protection);
     }
 
     [Fact]
@@ -57,7 +57,8 @@ public sealed class ProtectionIdentifiersTests
         if (header == null)
             return; // exécution hors dépôt (artefact de test isolé)
 
-        Assert.Contains($"L\"\\\\\\\\.\\\\pipe\\\\{ProtectionIdentifiers.PipeName}\"", header);
+        Assert.Contains($"L\"\\\\\\\\.\\\\pipe\\\\{ProtectionIdentifiers.PipeNamespace}\\\\{ProtectionIdentifiers.PipeName}\"", header);
+        Assert.Equal(ProtectionIdentifiers.PipeNamespace + @"\" + ProtectionIdentifiers.PipeName, ProtectionIdentifiers.PipeClientName);
         Assert.Matches(new Regex($@"kProtocolVersion\s*=\s*{ProtectionIdentifiers.ProtocolVersion}\s*;"), header);
         Assert.Contains($"kProtocolVersionJson[] = \"{ProtectionIdentifiers.ProtocolVersion}\"", header);
     }

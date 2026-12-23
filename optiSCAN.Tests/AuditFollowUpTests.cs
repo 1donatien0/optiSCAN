@@ -126,6 +126,44 @@ public sealed class AuditFollowUpTests : IDisposable
         Assert.Contains(rules, r => system.Equals(r.IdentityReference) && r.PipeAccessRights.HasFlag(PipeAccessRights.FullControl));
     }
 
+    [Fact]
+    public void Live_pipe_refuses_a_new_instance_from_an_authenticated_user()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var name = "optiSCAN_Acl_" + Guid.NewGuid().ToString("N");
+        using var server = ProtectionPipeAcl.CreateListeningStream(name, firstInstance: true);
+        var security = server.GetAccessControl();
+        var authenticated = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
+        var users = Assert.Single(
+            security.GetAccessRules(true, false, typeof(SecurityIdentifier)).Cast<PipeAccessRule>(),
+            r => authenticated.Equals(r.IdentityReference));
+        Assert.Equal(0, (int)(users.PipeAccessRights & PipeAccessRights.CreateNewInstance));
+
+        // Le créateur garde FullControl pour ouvrir l'instance suivante. Un jeton qui n'est
+        // pas le créateur ne reçoit que l'ACE des utilisateurs authentifiés, sans CreateNewInstance.
+        var owner = WindowsIdentity.GetCurrent().User;
+        Assert.NotNull(owner);
+        Assert.Contains(
+            security.GetAccessRules(true, false, typeof(SecurityIdentifier)).Cast<PipeAccessRule>(),
+            r => owner.Equals(r.IdentityReference) && r.PipeAccessRights.HasFlag(PipeAccessRights.FullControl));
+    }
+
+    [Fact]
+    public void Production_pipe_namespace_cannot_be_created_by_the_current_user()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var identity = WindowsIdentity.GetCurrent();
+        if (identity.IsSystem)
+            return;
+
+        Assert.False(ProtectionPipeAcl.TryCreateProtectionNamespace(out var error));
+        Assert.True(error is 5 or 1314, "erreur inattendue : " + error);
+    }
+
     // ── ProcessStartMonitor (aucun test dédié auparavant) ────────────────────────
 
     [Fact]
