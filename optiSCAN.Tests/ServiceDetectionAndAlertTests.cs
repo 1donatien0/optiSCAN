@@ -42,10 +42,25 @@ public sealed class ServiceDetectionLogTests
 
         var item = Assert.Single(log.Since(0, clientSid: "S-1-5-21-0-0-0-99999", elevatedAdministrator: false));
         Assert.Null(item.FullPath);
-        Assert.Equal("bad.exe", item.FileName);
+        Assert.Equal("", item.FileName);
 
         var admin = Assert.Single(log.Since(0, null, elevatedAdministrator: true));
         Assert.Equal(@"C:\Users\other\secret\bad.exe", admin.FullPath);
+        Assert.Equal("bad.exe", admin.FileName);
+    }
+
+    [Fact]
+    public void Own_profile_detection_keeps_the_file_name()
+    {
+        var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var path = Path.Combine(profile, "Downloads", "mine.exe");
+        var log = new ServiceDetectionLog(storePath: null);
+        log.Record(Threat(path));
+
+        var item = Assert.Single(log.Since(0, sid, elevatedAdministrator: false));
+        Assert.Equal(path, item.FullPath);
+        Assert.Equal("mine.exe", item.FileName);
     }
 
     [Fact]
