@@ -115,29 +115,51 @@ public sealed class AmsiScanBufferTests
         Assert.Equal("Test.Amsi.Marker", threat.ThreatName);
     }
 
+    /// <summary>
+    /// Partie UTF-8 d'un contenu normalisé : la sortie commence toujours par les octets reçus,
+    /// suivis d'un saut de ligne et de leur conversion.
+    /// </summary>
+    private static string Converted(byte[] original)
+    {
+        var normalized = ProtectionPipeServer.NormalizeAmsiText(original);
+        Assert.NotSame(original, normalized);
+        Assert.True(normalized.Length > original.Length + 1);
+        Assert.Equal(original, normalized.Take(original.Length).ToArray());
+        Assert.Equal((byte)'\n', normalized[original.Length]);
+        return Encoding.UTF8.GetString(normalized, original.Length + 1, normalized.Length - original.Length - 1);
+    }
+
     [Fact]
     public void Utf16_detection_leaves_binary_content_untouched()
     {
-        var utf16 = Encoding.Unicode.GetBytes("Write-Host 'é'");
-        Assert.Equal("Write-Host 'é'", Encoding.UTF8.GetString(ProtectionPipeServer.NormalizeAmsiText(utf16)));
+        Assert.Equal("Write-Host 'é'", Converted(Encoding.Unicode.GetBytes("Write-Host 'é'")));
         var withBom = new byte[] { 0xFF, 0xFE }.Concat(Encoding.Unicode.GetBytes("abc")).ToArray();
-        Assert.Equal("abc", Encoding.UTF8.GetString(ProtectionPipeServer.NormalizeAmsiText(withBom)));
+        Assert.Equal("abc", Converted(withBom));
         var binary = new byte[] { 0x4D, 0x5A, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00 };
         Assert.Same(binary, ProtectionPipeServer.NormalizeAmsiText(binary));
         var ascii = Encoding.ASCII.GetBytes("Get-Process");
         Assert.Same(ascii, ProtectionPipeServer.NormalizeAmsiText(ascii));
+        var utf8 = Encoding.UTF8.GetBytes("Write-Host 'Привет'");
+        Assert.Same(utf8, ProtectionPipeServer.NormalizeAmsiText(utf8));
+    }
+
+    [Fact]
+    public void Utf16_content_keeps_its_original_bytes_for_wide_signatures()
+    {
+        // Une règle YARA « wide » ou une signature binaire cherche les octets UTF-16 eux-mêmes :
+        // ils doivent rester dans ce qui est analysé, avant la conversion.
+        var bytes = Encoding.Unicode.GetBytes("Invoke-Expression $payload");
+        var normalized = ProtectionPipeServer.NormalizeAmsiText(bytes);
+
+        Assert.Equal(bytes, normalized.Take(bytes.Length).ToArray());
+        Assert.EndsWith("Invoke-Expression $payload", Encoding.UTF8.GetString(normalized, bytes.Length + 1, normalized.Length - bytes.Length - 1), StringComparison.Ordinal);
     }
 
     [Fact]
     public void Utf16_with_non_latin_prefix_is_converted()
     {
-        var prefix = new string('\u041f', 600); // cyrillique, octet haut != 0
-        var script = "# " + prefix + "\nWrite-Host 'marker'";
-        var bytes = Encoding.Unicode.GetBytes(script);
-
-        var normalized = ProtectionPipeServer.NormalizeAmsiText(bytes);
-
-        Assert.Equal(script, Encoding.UTF8.GetString(normalized));
+        var script = "# " + new string('\u041f', 600) + "\nWrite-Host 'marker'";
+        Assert.Equal(script, Converted(Encoding.Unicode.GetBytes(script)));
     }
 
     [Fact]
@@ -149,9 +171,8 @@ public sealed class AmsiScanBufferTests
         bytes[index] = 0x00;
         bytes[index + 1] = 0xD8;
 
-        var normalized = ProtectionPipeServer.NormalizeAmsiText(bytes.ToArray());
+        var text = Converted(bytes.ToArray());
 
-        var text = Encoding.UTF8.GetString(normalized);
         Assert.Contains("Write-H", text, StringComparison.Ordinal);
         Assert.Contains("st 'ok'", text, StringComparison.Ordinal);
         Assert.Contains('\uFFFD', text);
@@ -160,12 +181,9 @@ public sealed class AmsiScanBufferTests
     [Fact]
     public void Utf16_with_split_surrogate_pair_at_end_is_still_converted()
     {
-        // "A" + high surrogate U+D800 en dernière unité : paire coupée en fin de tampon
-        var bytes = new byte[] { 0x41, 0x00, 0x00, 0xD8, 0x42, 0x00 };
+        // "A" + high surrogate U+D800 + "B" : paire coupée
+        var text = Converted(new byte[] { 0x41, 0x00, 0x00, 0xD8, 0x42, 0x00 });
 
-        var normalized = ProtectionPipeServer.NormalizeAmsiText(bytes);
-
-        var text = Encoding.UTF8.GetString(normalized);
         Assert.StartsWith("A", text, StringComparison.Ordinal);
         Assert.EndsWith("B", text, StringComparison.Ordinal);
         Assert.Contains('\uFFFD', text);
@@ -177,22 +195,20 @@ public sealed class AmsiScanBufferTests
         var bytes = Encoding.Unicode.GetBytes("Write-Host 'odd'").ToList();
         bytes.Add(0x00); // octet final orphelin
 
-        var normalized = ProtectionPipeServer.NormalizeAmsiText(bytes.ToArray());
-
-        Assert.Equal("Write-Host 'odd'", Encoding.UTF8.GetString(normalized));
+        Assert.Equal("Write-Host 'odd'", Converted(bytes.ToArray()));
     }
 
     [Fact]
     public void Utf16_detection_handles_non_latin_scripts()
     {
         var greek = "# " + new string('\u03B1', 200) + "\nWrite-Host 'ok'";
-        Assert.Equal(greek, Encoding.UTF8.GetString(ProtectionPipeServer.NormalizeAmsiText(Encoding.Unicode.GetBytes(greek))));
+        Assert.Equal(greek, Converted(Encoding.Unicode.GetBytes(greek)));
 
         var cjk = "# " + new string('\u4E2D', 200) + "\nWrite-Host 'ok'";
-        Assert.Equal(cjk, Encoding.UTF8.GetString(ProtectionPipeServer.NormalizeAmsiText(Encoding.Unicode.GetBytes(cjk))));
+        Assert.Equal(cjk, Converted(Encoding.Unicode.GetBytes(cjk)));
 
         var bomCyr = new byte[] { 0xFF, 0xFE }.Concat(Encoding.Unicode.GetBytes("# " + new string('\u041f', 50) + "\nWrite-Host 'ok'")).ToArray();
-        Assert.Contains("Write-Host 'ok'", Encoding.UTF8.GetString(ProtectionPipeServer.NormalizeAmsiText(bomCyr)), StringComparison.Ordinal);
+        Assert.Contains("Write-Host 'ok'", Converted(bomCyr), StringComparison.Ordinal);
     }
 
     [Fact]

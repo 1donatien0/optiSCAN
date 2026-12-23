@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Diagnostics;
 using System.IO;
 using System.Security.Principal;
 using System.Text.Json;
@@ -16,6 +17,16 @@ internal sealed class HostPolicy
     public bool RemovableDriveScanEnabled { get; set; }
 }
 
+/// <summary>Résultat de l'envoi de la politique locale au service de protection.</summary>
+internal enum HostPolicyPushResult
+{
+    NotApplicable,
+    Applied,
+    ElevationRefused,
+    Refused,
+    Unreachable,
+}
+
 /// <summary>Fichier de politique sous ProgramData, écrit par le service à la demande de l'interface.</summary>
 internal static class HostPolicyStore
 {
@@ -24,6 +35,15 @@ internal static class HostPolicyStore
 #if OPTISCAN_TEST_HOOKS
     /// <summary>Tests seulement : contourne le contrôle d'ACL. Absent du binaire publié.</summary>
     internal static string? FilePathOverride { get; set; }
+
+    /// <summary>Tests seulement : remplace l'appel au pipe.</summary>
+    internal static Func<ProtectionPipeRequest, ProtectionPipeResponse>? SendOverride { get; set; }
+
+    /// <summary>Tests seulement : remplace l'invite UAC et l'envoi élevé.</summary>
+    internal static Func<ProtectionPipeRequest, HostPolicyPushResult>? ElevateOverride { get; set; }
+
+    /// <summary>Tests seulement : force l'état « service joignable ».</summary>
+    internal static bool? RemoteActiveOverride { get; set; }
 #else
     internal static string? FilePathOverride => null;
 #endif
@@ -173,17 +193,17 @@ internal static class HostPolicyStore
         return ProtectionPipeResponse.SuccessClean();
     }
 
-    internal static void PushToService(IUserPreferencesAccessor preferences, IExclusionSettingsAccessor exclusions)
+    internal static HostPolicyPushResult PushToService(IUserPreferencesAccessor preferences, IExclusionSettingsAccessor exclusions)
     {
         if (!preferences.Current.UsePlatformProtectionService)
-            return;
+            return HostPolicyPushResult.NotApplicable;
         using (var identity = WindowsIdentity.GetCurrent())
         {
             if (identity.IsSystem)
-                return;
+                return HostPolicyPushResult.NotApplicable;
         }
-        if (!PlatformProtectionBootstrap.IsRemoteProtectionActive())
-            return;
+        if (!RemoteProtectionActive())
+            return HostPolicyPushResult.NotApplicable;
 
         var request = new ProtectionPipeRequest
         {
@@ -197,34 +217,85 @@ internal static class HostPolicyStore
 
         try
         {
-            using var client = new ProtectionPipeClient(timeout: TimeSpan.FromSeconds(5));
-            var response = client.SendAsync(request).GetAwaiter().GetResult();
+            var response = SendPolicy(request);
             if (response.Ok)
-                return;
+                return HostPolicyPushResult.Applied;
 
             if (string.Equals(response.Message, "Non autorisé", StringComparison.Ordinal))
             {
                 // Réduire la protection du service exige un administrateur : une invite UAC,
                 // et c'est le processus élevé qui envoie la politique.
-                RequestElevatedPush(request);
-                return;
+                return RequestElevatedPush(request);
             }
 
             AppLogger.Warn("HostPolicy", "Le service a refusé la politique : " + response.Message);
+            return HostPolicyPushResult.Refused;
         }
         catch (Exception ex) when (!ex.IsFatal())
         {
             AppLogger.Debug("HostPolicy", $"Service injoignable : {ex.Message}");
+            return HostPolicyPushResult.Unreachable;
         }
     }
 
-    private static void RequestElevatedPush(ProtectionPipeRequest request)
+    internal static bool KeepsLocalChange(HostPolicyPushResult result) =>
+        result is HostPolicyPushResult.NotApplicable or HostPolicyPushResult.Applied;
+
+    /// <summary>Garde le réglage local seulement si le service l'a appliqué, ou s'il n'y a pas de service.</summary>
+    internal static bool CommitLocalChange(HostPolicyPushResult result, Action rollback)
     {
+        if (KeepsLocalChange(result))
+            return true;
+        rollback();
+        return false;
+    }
+
+    private static bool RemoteProtectionActive()
+    {
+#if OPTISCAN_TEST_HOOKS
+        if (RemoteActiveOverride is bool forced)
+            return forced;
+#endif
+        return PlatformProtectionBootstrap.IsRemoteProtectionActive();
+    }
+
+    private static ProtectionPipeResponse SendPolicy(ProtectionPipeRequest request)
+    {
+#if OPTISCAN_TEST_HOOKS
+        if (SendOverride != null)
+            return SendOverride(request);
+#endif
+        using var client = new ProtectionPipeClient(timeout: TimeSpan.FromSeconds(5));
+        return client.SendAsync(request).GetAwaiter().GetResult();
+    }
+
+    private static HostPolicyPushResult RequestElevatedPush(ProtectionPipeRequest request)
+    {
+#if OPTISCAN_TEST_HOOKS
+        if (ElevateOverride != null)
+            return ElevateOverride(request);
+#endif
         var argument = ToArgument(request);
-        if (ElevationHelper.RelaunchElevated(HeadlessScanArguments.PushHostPolicy, argument, "--quiet"))
-            AppLogger.Info("HostPolicy", "Instance élevée lancée pour envoyer la politique du service.");
-        else
+        var process = ElevationHelper.StartElevated(HeadlessScanArguments.PushHostPolicy, argument, "--quiet");
+        if (process == null)
+        {
             AppLogger.Warn("HostPolicy", "Élévation refusée : le service garde sa politique précédente.");
+            return HostPolicyPushResult.ElevationRefused;
+        }
+
+        // Le démarrage ne dit pas que le service a accepté. On attend la fin hors du
+        // contexte d'appel, puis on lit le code rendu par --push-host-policy.
+        var finished = Task.Run(() => process.WaitForExit(20000)).GetAwaiter().GetResult();
+        var exit = finished ? process.ExitCode : -1;
+        process.Dispose();
+        if (finished && exit == 0)
+        {
+            AppLogger.Info("HostPolicy", "Instance élevée lancée pour envoyer la politique du service.");
+            return HostPolicyPushResult.Applied;
+        }
+
+        AppLogger.Warn("HostPolicy", "L'envoi élevé de la politique a échoué : le service garde sa politique précédente.");
+        return HostPolicyPushResult.Refused;
     }
 
     /// <summary>Point d'entrée de <c>--push-host-policy</c> (processus élevé).</summary>

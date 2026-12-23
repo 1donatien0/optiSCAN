@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using optiSCAN.Native;
 
 namespace optiSCAN.Services;
 
@@ -382,29 +383,29 @@ internal static class ClamdRelay
 
         public override int Read(byte[] buffer, int offset, int count)
         {
-            if (offset == 0)
-                return Math.Max(ClamdIsolation.Winsock.recv(_socket.Handle, buffer, count, SocketFlags.None), 0);
-            var temp = new byte[count];
-            var n = ClamdIsolation.Winsock.recv(_socket.Handle, temp, count, SocketFlags.None);
-            if (n <= 0)
+            ValidateBufferArguments(buffer, offset, count);
+            if (count == 0)
                 return 0;
-            Buffer.BlockCopy(temp, 0, buffer, offset, n);
+            var n = NativeMethods.Winsock.Receive(_socket.Handle, ref buffer[offset], count, SocketFlags.None);
+            if (n == NativeMethods.Winsock.SocketError)
+            {
+                // Une erreur n'est pas une fin de flux : la confondre avec 0 ferait passer une
+                // réponse de clamd tronquée pour une réponse complète.
+                throw new IOException("réception socket interrompue (WSA " + Marshal.GetLastPInvokeError() + ")");
+            }
             return n;
         }
 
         public override void Write(byte[] buffer, int offset, int count)
         {
-            var local = new byte[count];
-            Buffer.BlockCopy(buffer, offset, local, 0, count);
+            ValidateBufferArguments(buffer, offset, count);
             var sent = 0;
             while (sent < count)
             {
-                var n = ClamdIsolation.Winsock.send(_socket.Handle, local, count - sent, SocketFlags.None);
+                var n = NativeMethods.Winsock.Send(_socket.Handle, ref buffer[offset + sent], count - sent, SocketFlags.None);
                 if (n <= 0)
-                    throw new IOException("envoi socket interrompu");
+                    throw new IOException("envoi socket interrompu (WSA " + Marshal.GetLastPInvokeError() + ")");
                 sent += n;
-                if (sent < count)
-                    Buffer.BlockCopy(local, sent, local, 0, count - sent);
             }
         }
     }
@@ -872,7 +873,7 @@ internal static class ClamdSocketHandoff
         var ptr = Marshal.AllocHGlobal(size);
         try
         {
-            if (ClamdIsolation.Winsock.WSADuplicateSocket(socket, targetProcessId, ptr) != 0)
+            if (NativeMethods.Winsock.DuplicateSocket(socket, targetProcessId, ptr) != 0)
                 return null;
             var bytes = new byte[size];
             Marshal.Copy(ptr, bytes, 0, size);
@@ -911,14 +912,14 @@ internal static class ClamdSocketHandoff
         {
             EnsureWinsock();
             Marshal.Copy(protocol, 0, ptr, protocol.Length);
-            var handle = ClamdIsolation.Winsock.WSASocket(FromProtocolInfo, FromProtocolInfo, FromProtocolInfo, ptr, 0, WsaFlagOverlapped);
-            if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+            var handle = NativeMethods.Winsock.CreateSocket(FromProtocolInfo, FromProtocolInfo, FromProtocolInfo, ptr, 0, WsaFlagOverlapped);
+            if (IsInvalidSocket(handle))
             {
-                LastError = ClamdIsolation.Winsock.WSAGetLastError();
-                handle = ClamdIsolation.Winsock.WSASocket(FromProtocolInfo, FromProtocolInfo, FromProtocolInfo, ptr, 0, 0);
-                if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+                LastError = Marshal.GetLastPInvokeError();
+                handle = NativeMethods.Winsock.CreateSocket(FromProtocolInfo, FromProtocolInfo, FromProtocolInfo, ptr, 0, 0);
+                if (IsInvalidSocket(handle))
                 {
-                    LastError = (LastError * 100000) + ClamdIsolation.Winsock.WSAGetLastError();
+                    LastError = (LastError * 100000) + Marshal.GetLastPInvokeError();
                     return null;
                 }
             }
@@ -930,10 +931,24 @@ internal static class ClamdSocketHandoff
         }
     }
 
+    private static bool IsInvalidSocket(IntPtr handle) => handle == IntPtr.Zero || handle == new IntPtr(-1);
+
+    private static int _winsockReady;
+
+    /// <summary>
+    /// WSAStartup une seule fois par processus : chaque appel réussi incrémente un compteur que
+    /// seul WSACleanup décrémente. L'appeler à chaque adoption ne faisait qu'empiler les références.
+    /// </summary>
     private static void EnsureWinsock()
     {
-        var data = Marshal.AllocHGlobal(512);
-        try { _ = ClamdIsolation.Winsock.WSAStartup(0x0202, data); }
+        if (Volatile.Read(ref _winsockReady) != 0)
+            return;
+        var data = Marshal.AllocHGlobal(512); // WSADATA : 408 octets en x64
+        try
+        {
+            if (NativeMethods.Winsock.Startup(0x0202, data) == 0)
+                Interlocked.Exchange(ref _winsockReady, 1);
+        }
         finally { Marshal.FreeHGlobal(data); }
     }
 

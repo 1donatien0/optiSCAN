@@ -71,13 +71,13 @@ namespace optiSCAN.Services
             HookMessage(window, WM_SHELL_SCAN, onShellScan);
 
         /// <summary>Écoute les demandes de scan planifié (instance secondaire, « Exécuter maintenant »).</summary>
-        public static void HookScheduledScanRequest(Window window, Action<int> onScheduledScan) =>
+        public static void HookScheduledScanRequest(Window window, Action<long> onScheduledScan) =>
             HookMessage(window, WM_SCHEDULEDSCAN, onScheduledScan);
 
         private static void HookMessage(Window window, int messageId, Action handler) =>
             HookMessage(window, messageId, _ => handler());
 
-        private static void HookMessage(Window window, int messageId, Action<int> handler)
+        private static void HookMessage(Window window, int messageId, Action<long> handler)
         {
             window.SourceInitialized += (_, _) =>
             {
@@ -93,7 +93,7 @@ namespace optiSCAN.Services
                     {
                         if (m == messageId)
                         {
-                            try { handler(w.ToInt32()); } catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Warn("IpcManager", "HookMessage", ex); }
+                            try { handler(w.ToInt64()); } catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Warn("IpcManager", "HookMessage", ex); }
                             handled = true;
                         }
                         return IntPtr.Zero;
