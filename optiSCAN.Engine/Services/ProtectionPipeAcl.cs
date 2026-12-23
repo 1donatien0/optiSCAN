@@ -62,6 +62,99 @@ internal static class ProtectionPipeAcl
         }
     }
 
+    /// <summary>Ce qui tient le nom du pipe quand l'hôte ne peut pas créer sa première instance.</summary>
+    internal enum NameHolder
+    {
+        /// <summary>Aucun serveur : le nom est libre (il l'a été entre-temps).</summary>
+        None,
+
+        /// <summary>Un serveur tient le nom mais n'a pas pu être identifié (instances occupées, accès refusé).</summary>
+        Unidentified,
+
+        /// <summary>Le serveur est l'hôte lui-même ou un binaire optiSCAN de confiance : rien n'est fait.</summary>
+        Trusted,
+
+        /// <summary>Serveur étranger arrêté : le nom est libéré.</summary>
+        Evicted,
+
+        /// <summary>Serveur étranger identifié, mais son arrêt a été refusé (processus protégé).</summary>
+        EvictionFailed,
+    }
+
+    /// <summary>
+    /// Reprend le nom du pipe à un serveur étranger (#108). Un nom de pipe ne porte aucune ACL
+    /// avant sa création : tout processus local peut le prendre pendant que l'hôte redémarre, et
+    /// <c>FILE_FLAG_FIRST_PIPE_INSTANCE</c> fait alors échouer l'hôte indéfiniment. L'hôte se
+    /// connecte en client, au niveau Identification (le serveur étranger ne peut pas usurper le
+    /// jeton SYSTEM de l'hôte), lit le PID du serveur sans rien écrire dans le pipe et, si ce
+    /// n'est pas un binaire de confiance, arrête ce processus.
+    /// </summary>
+    internal static NameHolder TryReclaimName(
+        string pipeName,
+        Func<string?, bool> isTrustedImage,
+        out int holderPid,
+        out string? holderImage)
+    {
+        holderPid = 0;
+        holderImage = null;
+        var path = @"\\.\pipe\" + pipeName;
+
+        if (!WaitNamedPipe(path, ProbeWaitMilliseconds))
+            return Marshal.GetLastWin32Error() == ErrorFileNotFound ? NameHolder.None : NameHolder.Unidentified;
+
+        using var client = CreateFile(
+            path, GenericRead, 0, IntPtr.Zero, OpenExisting, SecuritySqosPresent | SecurityIdentification, IntPtr.Zero);
+        if (client.IsInvalid)
+            return Marshal.GetLastWin32Error() == ErrorFileNotFound ? NameHolder.None : NameHolder.Unidentified;
+        if (!GetNamedPipeServerProcessId(client, out var pid) || pid == 0)
+            return NameHolder.Unidentified;
+
+        holderPid = (int)pid;
+        if (holderPid == Environment.ProcessId)
+            return NameHolder.Trusted;
+        holderImage = QueryImagePath(pid);
+        if (isTrustedImage(holderImage))
+            return NameHolder.Trusted;
+
+        var process = OpenProcess(ProcessTerminate, false, pid);
+        if (process == IntPtr.Zero)
+            return NameHolder.EvictionFailed;
+        try
+        {
+            return TerminateProcess(process, 1) ? NameHolder.Evicted : NameHolder.EvictionFailed;
+        }
+        finally
+        {
+            CloseHandle(process);
+        }
+    }
+
+    private static string? QueryImagePath(uint pid)
+    {
+        var process = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (process == IntPtr.Zero)
+            return null;
+        try
+        {
+            var buffer = new char[1024];
+            var length = buffer.Length;
+            return QueryFullProcessImageName(process, 0, buffer, ref length) ? new string(buffer, 0, length) : null;
+        }
+        finally
+        {
+            CloseHandle(process);
+        }
+    }
+
+    private const int ProbeWaitMilliseconds = 500;
+    private const int ErrorFileNotFound = 2;
+    private const uint GenericRead = 0x80000000;
+    private const uint OpenExisting = 3;
+    private const uint SecuritySqosPresent = 0x00100000;
+    private const uint SecurityIdentification = 0x00010000;
+    private const uint ProcessTerminate = 0x0001;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+
     internal static PipeSecurity BuildPipeSecurity()
     {
         var security = new PipeSecurity();
@@ -90,6 +183,33 @@ internal static class ProtectionPipeAcl
         [MarshalAs(UnmanagedType.Bool)]
         public bool InheritHandle;
     }
+
+    [DllImport("kernel32.dll", EntryPoint = "WaitNamedPipeW", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WaitNamedPipe(string name, uint timeoutMilliseconds);
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFile(
+        string name, uint access, uint share, IntPtr securityAttributes, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerProcessId(SafeFileHandle pipe, out uint processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+    [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, char[] name, ref int size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern SafePipeHandle CreateNamedPipe(
