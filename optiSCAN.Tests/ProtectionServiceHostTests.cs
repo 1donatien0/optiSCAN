@@ -25,6 +25,51 @@ public sealed class ProtectionServiceHostTests
         Assert.Equal(1, deps.ShutdownCount);
     }
 
+    [Fact]
+    public async Task Real_time_health_changes_are_logged_by_the_started_host()
+    {
+        var deps = new FakeProtectionHostDependencies();
+        var host = new ProtectionServiceHost(deps, onShutdownRequested: null, enablePlatformIntegration: false);
+        host.Start();
+
+        // SetHealthIssue lève HealthChanged comme le fait le temps réel quand un dossier n'est plus surveillé.
+        var setHealthIssue = typeof(RealTimeProtection).GetMethod(
+            "SetHealthIssue", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(setHealthIssue);
+        var raised = 0;
+        deps.RealTimeProtection.HealthChanged += (_, _) => raised++;
+
+        setHealthIssue!.Invoke(deps.RealTimeProtection, [@"C:\watched", "accès refusé"]);
+        Assert.Single(deps.RealTimeProtection.HealthIssues);
+        setHealthIssue.Invoke(deps.RealTimeProtection, [@"C:\watched", null]);
+        Assert.Empty(deps.RealTimeProtection.HealthIssues);
+
+        Assert.Equal(2, raised);
+        await host.StopAsync();
+        Assert.Equal(1, deps.ShutdownCount);
+    }
+
+    [Fact]
+    public async Task StopAsync_before_Start_does_nothing()
+    {
+        var deps = new FakeProtectionHostDependencies();
+        var host = new ProtectionServiceHost(deps, onShutdownRequested: null, enablePlatformIntegration: false);
+
+        await host.StopAsync();
+
+        Assert.Equal(0, deps.ShutdownCount);
+        Assert.Equal(0, deps.ApplyCount);
+    }
+
+    [Fact]
+    public void ApplyQuarantineRetention_purges_nothing_from_an_empty_quarantine()
+    {
+        var deps = new FakeProtectionHostDependencies();
+        var host = new ProtectionServiceHost(deps, onShutdownRequested: null, enablePlatformIntegration: false);
+
+        Assert.Equal(0, host.ApplyQuarantineRetention());
+    }
+
     private sealed class FakeProtectionHostDependencies : IProtectionServiceHostDependencies
     {
         public int ApplyCount { get; private set; }
