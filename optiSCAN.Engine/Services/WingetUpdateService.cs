@@ -59,6 +59,22 @@ namespace optiSCAN.Services
     public sealed class WingetUpdateService
     {
         private string? _wingetPath;
+        private readonly bool _pathInjected;
+
+        public WingetUpdateService()
+        {
+        }
+
+        /// <summary>
+        /// Constructeur des tests : impose le chemin de l'exécutable (un faux <c>winget</c>) sans
+        /// toucher à l'alias utilisateur ni au PATH, et sans refus de session élevée. Aucune
+        /// recherche ne peut alors lancer le vrai winget du poste.
+        /// </summary>
+        internal WingetUpdateService(string wingetPathForTests)
+        {
+            _wingetPath = wingetPathForTests;
+            _pathInjected = true;
+        }
 
         /// <summary>Vrai si winget est refusé parce que cette instance d'optiSCAN est élevée.</summary>
         public static bool IsRefusedInElevatedSession => ElevatedSessionGuard.IsElevatedUserSession;
@@ -72,6 +88,9 @@ namespace optiSCAN.Services
         {
             // Instance élevée : winget.exe serait cherché dans des dossiers que l'utilisateur
             // non élevé peut modifier (alias de %LOCALAPPDATA%, PATH du compte). Refusé.
+            if (_pathInjected)
+                return File.Exists(_wingetPath) ? _wingetPath : null;
+
             if (IsRefusedInElevatedSession)
                 return null;
 
