@@ -165,7 +165,7 @@ namespace optiSCAN.Services
                 // sur la base). Les lancer avec un jeton administrateur contournerait UAC.
                 // SYSTEM confine freshclam : le jeton complet ne lance plus le parseur reseau.
                 var launch = FreshclamLaunch.Choose(CurrentTrust());
-                if (launch == FreshclamLaunchKind.Refused || ElevatedSessionGuard.IsElevatedUserSession)
+                if (launch == FreshclamLaunchKind.Refused || CurrentTrust() == ProcessTrust.ElevatedAdministrator)
                 {
                     result.Success = false;
                     result.Message = LocalizationService.GetString("Freshclam_ElevatedRefused");
