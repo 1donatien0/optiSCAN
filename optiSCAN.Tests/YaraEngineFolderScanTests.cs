@@ -36,12 +36,9 @@ public sealed class YaraEngineFolderScanTests : IDisposable
         try { Directory.Delete(_root, recursive: true); } catch { /* nettoyage best-effort */ }
     }
 
-    private static string? RealYaraDirectory()
-    {
-        var exe = Environment.Is64BitProcess ? "yara64.exe" : "yara32.exe";
-        var dir = Path.Combine(AppContext.BaseDirectory, "yara");
-        return File.Exists(Path.Combine(dir, exe)) ? dir : null;
-    }
+    // Même recherche que les tests EICAR : en CI, YARA est téléchargé après la compilation,
+    // donc il est dans optiSCAN/yara et pas encore à côté de la DLL de test.
+    private static string? RealYaraDirectory() => EicarIntegrationTests.ResolveYaraBinDir();
 
     /// <summary>Moteur sur le vrai yara ; <paramref name="withCompiler"/> faux : seul yara64.exe est copié, sans yarac.</summary>
     private YaraEngine? Engine(string rules = MarkerRule, bool withCompiler = true)

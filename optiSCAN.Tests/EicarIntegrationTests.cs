@@ -220,7 +220,7 @@ public sealed class EicarIntegrationTests : IDisposable
         return null;
     }
 
-    private static string? ResolveYaraBinDir()
+    internal static string? ResolveYaraBinDir()
     {
         var exe = Environment.Is64BitProcess ? "yara64.exe" : "yara32.exe";
 
