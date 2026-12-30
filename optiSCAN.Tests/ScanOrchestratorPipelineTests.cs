@@ -65,6 +65,10 @@ public sealed class ScanOrchestratorPipelineTests : IDisposable
         Assert.Equal(3, result.FilesScanned);
         Assert.Contains(reports, p => p.Phase == ScanPhase.ThreatFound);
         Assert.Contains(reports, p => p.Phase == ScanPhase.Starting && p.TotalFiles == 3);
+        // ScanOrchestrator relaie YARA via Progress<T> : le rappel peut arriver après la fin du scan.
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (DateTime.UtcNow < deadline && !reports.Exists(p => p.Phase == ScanPhase.Scanning))
+            await Task.Delay(20);
         Assert.Contains(reports, p => p.Phase == ScanPhase.Scanning);
     }
 
