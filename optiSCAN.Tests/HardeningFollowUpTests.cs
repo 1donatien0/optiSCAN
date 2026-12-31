@@ -30,13 +30,17 @@ public sealed class HardeningFollowUpTests
     [Fact]
     public void Staging_refuses_content_that_grows_after_its_pinned_length_and_leaves_nothing_behind()
     {
-        var before = Directory.Exists(ScanStaging.Root) ? Directory.GetDirectories(ScanStaging.Root).Length : 0;
+        // Nom unique : d'autres tests copient en parallèle dans le même dossier de travail, ce qui
+        // rend le décompte des sous-dossiers instable. Seule une copie portant ce nom est un reliquat.
+        var name = "grows-" + Guid.NewGuid().ToString("N") + ".bin";
         using var source = new MemoryStream("long"u8.ToArray());
 
-        Assert.Throws<IOException>(() => ScanStaging.Stage(source, "big.bin", expectedLength: 3));
+        Assert.Throws<IOException>(() => ScanStaging.Stage(source, name, expectedLength: 3));
 
-        var after = Directory.Exists(ScanStaging.Root) ? Directory.GetDirectories(ScanStaging.Root).Length : 0;
-        Assert.Equal(before, after);
+        var leftovers = Directory.Exists(ScanStaging.Root)
+            ? Directory.EnumerateFiles(ScanStaging.Root, name, SearchOption.AllDirectories).ToList()
+            : [];
+        Assert.Empty(leftovers);
     }
 
     [Fact]
