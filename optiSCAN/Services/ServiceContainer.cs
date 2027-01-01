@@ -394,9 +394,21 @@ namespace optiSCAN.Services
 
         private ServiceDetectionWatcher? _serviceDetectionWatcher;
 
+#if OPTISCAN_TEST_HOOKS
+        /// <summary>
+        /// Les tests du coordinateur de démarrage ne doivent pas lancer la protection réelle,
+        /// ni toucher aux tâches planifiées ou aux préférences de la session.
+        /// </summary>
+        internal static bool SuppressStartupSideEffectsForTests { get; set; }
+#endif
+
         /// <summary>Restaure RTP et MAJ auto selon les préférences persistées (appel au démarrage UI).</summary>
         public void ApplyPreferencesOnStartup()
         {
+#if OPTISCAN_TEST_HOOKS
+            if (SuppressStartupSideEffectsForTests)
+                return;
+#endif
             _ = Task.Run(() => ScanStaging.PurgeStale());
             _ = Task.Run(() => ThreatRemediationService.PurgeSafetyCopies());
             // Menaces trouvées par le service SYSTEM : relevées ici pour être notifiées et

@@ -14,27 +14,45 @@ public sealed class RealTimeProtectionTests
   {
     var orch = new ScanOrchestrator(new FakeClam(), new FakeYara());
     var q = new QuarantineManager(Path.Combine(Path.GetTempPath(), "optiscan_rtp_q_" + Guid.NewGuid().ToString("N")));
+    var watch = Path.Combine(Path.GetTempPath(), "optiscan_rtp_toggle_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(watch);
     var rtp = new RealTimeProtection(orch, q, new NotificationService());
 
-    Assert.False(rtp.IsEnabled);
-    rtp.Start();
-    Assert.True(rtp.IsEnabled);
-    rtp.Start();
-    Assert.True(rtp.IsEnabled);
-    rtp.Stop();
-    Assert.False(rtp.IsEnabled);
-    rtp.Dispose();
+    try
+    {
+      Assert.False(rtp.IsEnabled);
+      rtp.Start(new[] { watch });
+      Assert.True(rtp.IsEnabled);
+      rtp.Start(new[] { watch });
+      Assert.True(rtp.IsEnabled);
+      rtp.Stop();
+      Assert.False(rtp.IsEnabled);
+    }
+    finally
+    {
+      rtp.Dispose();
+      try { Directory.Delete(watch, recursive: true); } catch { }
+    }
   }
 
   [Fact]
   public void Dispose_can_be_called_twice()
   {
     var orch = new ScanOrchestrator(new FakeClam(), new FakeYara());
+    var watch = Path.Combine(Path.GetTempPath(), "optiscan_rtp_dispose_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(watch);
     var rtp = new RealTimeProtection(orch, new QuarantineManager(), new NotificationService());
-    rtp.Start();
-    rtp.Dispose();
-    rtp.Dispose();
-    Assert.False(rtp.IsEnabled);
+    try
+    {
+      rtp.Start(new[] { watch });
+      rtp.Dispose();
+      rtp.Dispose();
+      Assert.False(rtp.IsEnabled);
+    }
+    finally
+    {
+      try { Directory.Delete(watch, recursive: true); } catch { }
+    }
   }
 
   [Fact]

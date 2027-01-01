@@ -19,6 +19,7 @@ public sealed class FreshclamConfinementTests : IDisposable
     public void Dispose()
     {
         FreshclamUpdater.TrustForTests = null;
+        FreshclamUpdater.DatabaseDirForTests = null;
         FreshclamUpdater.StartFreshclamForTests = null;
         FreshclamUpdater.LoadIncomingForTests = null;
         try { Directory.Delete(_root, recursive: true); } catch { }
@@ -65,6 +66,7 @@ public sealed class FreshclamConfinementTests : IDisposable
         var marker = Path.Combine(live, "daily.cvd");
         File.WriteAllText(marker, "live-before");
 
+        FreshclamUpdater.DatabaseDirForTests = live;
         FreshclamUpdater.TrustForTests = ProcessTrust.System;
         FreshclamUpdater.StartFreshclamForTests = (_, _, _, _) => null;
 

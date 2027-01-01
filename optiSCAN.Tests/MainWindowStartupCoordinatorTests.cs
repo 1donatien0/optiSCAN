@@ -37,9 +37,20 @@ public sealed class MainWindowStartupCoordinatorTests
             ShowOnboardingIfNeeded = (_, _) => { },
         };
 
-        await MainWindowStartupCoordinator.RunAsync(host);
+        ServiceContainer.SuppressStartupSideEffectsForTests = true;
+        try
+        {
+            await MainWindowStartupCoordinator.RunAsync(host);
+        }
+        finally
+        {
+            ServiceContainer.SuppressStartupSideEffectsForTests = false;
+            ServiceContainer.Default.RealTimeProtection.Stop();
+            ServiceContainer.Default.ProcessStartMonitor.Stop();
+        }
 
         Assert.Equal(OptiscanStrings.PanelIds.Overview, navigated);
         Assert.NotNull(status);
+        Assert.False(ServiceContainer.Default.RealTimeProtection.IsEnabled);
     }
 }

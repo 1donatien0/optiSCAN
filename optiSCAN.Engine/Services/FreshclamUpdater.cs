@@ -66,7 +66,13 @@ namespace optiSCAN.Services
             var dir = clamavDir ?? ClamAvDatabasePaths.ResolveClamAvBinDir("freshclam.exe");
 
             _freshclamExe = Path.Combine(dir, "freshclam.exe");
+#if OPTISCAN_TEST_HOOKS
+            // Le jeton élevé redirige la base hors du dossier passé au constructeur.
+            // Les tests isolent alors la base pour ne pas toucher celle de la session.
+            _databaseDir = DatabaseDirForTests ?? ClamAvDatabasePaths.ResolveWritableDatabaseDir(dir);
+#else
             _databaseDir = ClamAvDatabasePaths.ResolveWritableDatabaseDir(dir);
+#endif
             _freshclamConf = Path.Combine(dir, "freshclam.conf");
             _certsDir = Path.Combine(dir, "certs");
             _effectiveCvdCertsDir = _certsDir;
@@ -165,7 +171,7 @@ namespace optiSCAN.Services
                 // sur la base). Les lancer avec un jeton administrateur contournerait UAC.
                 // SYSTEM confine freshclam : le jeton complet ne lance plus le parseur reseau.
                 var launch = FreshclamLaunch.Choose(CurrentTrust());
-                if (launch == FreshclamLaunchKind.Refused || ElevatedSessionGuard.IsElevatedUserSession)
+                if (launch == FreshclamLaunchKind.Refused || RefuseElevatedLaunch())
                 {
                     result.Success = false;
                     result.Message = LocalizationService.GetString("Freshclam_ElevatedRefused");
@@ -780,8 +786,22 @@ namespace optiSCAN.Services
             return ProcessTrustLevel.Current;
         }
 
+        /// <summary>
+        /// Un jeton de test remplace le jeton réel, y compris pour le refus d'une session élevée.
+        /// Sans crochet, le refus reste celui de <see cref="ElevatedSessionGuard"/>.
+        /// </summary>
+        private static bool RefuseElevatedLaunch()
+        {
+#if OPTISCAN_TEST_HOOKS
+            if (TrustForTests is { } forced)
+                return forced == ProcessTrust.ElevatedAdministrator;
+#endif
+            return ElevatedSessionGuard.IsElevatedUserSession;
+        }
+
 #if OPTISCAN_TEST_HOOKS
         internal static ProcessTrust? TrustForTests { get; set; }
+        internal static string? DatabaseDirForTests { get; set; }
         internal static Func<string, string, string, string, ClamdIsolation.ContainedScanner?>? StartFreshclamForTests { get; set; }
         internal static Func<string, bool>? LoadIncomingForTests { get; set; }
 #endif
