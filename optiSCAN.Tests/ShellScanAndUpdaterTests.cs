@@ -148,23 +148,24 @@ public sealed class FreshclamUpdaterTests : IDisposable
     {
         var source = Path.Combine(Path.GetDirectoryName(exe)!, "hang.cs");
         File.WriteAllText(source, "public static class Hang { public static void Main() { System.Threading.Thread.Sleep(30000); } }");
-        var powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        var csc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+        Assert.True(File.Exists(csc), "csc.exe introuvable");
         var start = new ProcessStartInfo
         {
-            FileName = powershell,
-            ArgumentList =
-            {
-                "-NoProfile",
-                "-Command",
-                "Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath '" + source + "') -OutputAssembly '" + exe + "' -OutputType ConsoleApplication",
-            },
+            FileName = csc,
             UseShellExecute = false,
+            RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
         };
+        start.ArgumentList.Add("/nologo");
+        start.ArgumentList.Add("/out:" + exe);
+        start.ArgumentList.Add(source);
         using var process = Process.Start(start)!;
-        Assert.True(process.WaitForExit(30000));
-        Assert.Equal(0, process.ExitCode);
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        Assert.True(process.WaitForExit(60000), "compilation du faux freshclam trop lente");
+        Assert.True(process.ExitCode == 0, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult());
         Assert.True(File.Exists(exe));
     }
 }
