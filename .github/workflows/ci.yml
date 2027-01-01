@@ -84,8 +84,8 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $floor = 0.50
-          $target = 0.60
+          $floor = 0.60
+          $target = 0.75
           $file = Get-ChildItem -Path TestResults -Recurse -Filter 'coverage.cobertura*.xml' -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $file) {
             Write-Error "No coverage file found."
