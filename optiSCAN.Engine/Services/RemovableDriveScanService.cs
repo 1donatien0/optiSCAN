@@ -33,9 +33,12 @@ namespace optiSCAN.Services
         private readonly SemaphoreSlim _scanLock = new(1, 1);
         private readonly object _lifecycleLock = new();
 
-        private ManagementEventWatcher? _volumeWatcher;
-        private System.Threading.Timer? _pollTimer;
-        private bool _started;
+        // Démarrage en cours ou actif ; remplacé à chaque Start, donc un démarrage resté bloqué dans
+        // WMI après un arrêt voit qu'il n'est plus le courant et abandonne.
+        private Session? _session;
+        private Task _release = Task.CompletedTask;
+        private int _checkingDrives;
+        private int _removals;
         private bool _disposed;
 
         public event EventHandler<ThreatInfo>? ThreatDetected;
@@ -61,20 +64,76 @@ namespace optiSCAN.Services
             _exclusions = exclusions ?? new DefaultExclusionSettingsAccessor();
         }
 
+        /// <summary>
+        /// Demande la surveillance et rend la main sans attendre WMI, qui peut mettre plusieurs
+        /// minutes à répondre : l'interface appelle Start au démarrage.
+        /// </summary>
         public void Start()
         {
             lock (_lifecycleLock)
             {
-                if (_started || _disposed) return;
-                SeedKnownRemovableRoots();
-                TryStartVolumeWatcher();
-                _pollTimer = new System.Threading.Timer(
+                if (_session != null || _disposed) return;
+                var session = new Session();
+                _session = session;
+                session.Startup = Task.Factory.StartNew(
+                    () => BeginWatching(session),
+                    CancellationToken.None,
+                    TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach,
+                    TaskScheduler.Default);
+            }
+        }
+
+        private void BeginWatching(Session session)
+        {
+            var alreadyPresent = FindRootsPresentAtStartup();
+            lock (_lifecycleLock)
+            {
+                if (_session != session) return;
+                lock (_knownRoots)
+                {
+                    foreach (var root in alreadyPresent)
+                        _knownRoots.Add(root);
+                }
+
+                // Le polling d'abord : il suffit à voir une clé, même si l'abonnement WMI tarde.
+                session.PollTimer = new System.Threading.Timer(
                     _ => PollForNewDrives(),
                     null,
                     PollIntervalMs,
                     PollIntervalMs);
-                _started = true;
                 AppLogger.Info("RemovableDriveScan", "Surveillance des lecteurs amovibles démarrée.");
+            }
+
+            var watch = TryOpenVolumeWatch();
+            lock (_lifecycleLock)
+            {
+                if (_session == session)
+                {
+                    session.VolumeWatch = watch;
+                    return;
+                }
+            }
+
+            // Arrêt demandé pendant l'abonnement.
+            ReleaseWatch(watch);
+        }
+
+        /// <summary>
+        /// Lecteurs amovibles branchés avant le démarrage : connus, donc pas analysés. La liste des
+        /// lettres est prise avant les requêtes WMI : une clé branchée pendant ces requêtes n'est
+        /// pas confondue avec un lecteur déjà présent, et le polling l'analyse.
+        /// </summary>
+        private List<string> FindRootsPresentAtStartup()
+        {
+            try
+            {
+                var present = new HashSet<string>(MountedRoots(), StringComparer.OrdinalIgnoreCase);
+                return ReadyRoots().Where(present.Contains).ToList();
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                AppLogger.Warn("RemovableDriveScan", "Lecteurs présents au démarrage", ex);
+                return [];
             }
         }
 
@@ -82,14 +141,64 @@ namespace optiSCAN.Services
         {
             lock (_lifecycleLock)
             {
-                if (!_started) return;
-                _volumeWatcher?.Stop();
-                _volumeWatcher?.Dispose();
-                _volumeWatcher = null;
-                _pollTimer?.Dispose();
-                _pollTimer = null;
-                _started = false;
+                if (_session is not { } session) return;
+                _session = null;
+                session.PollTimer?.Dispose();
+                if (session.VolumeWatch is { } watch)
+                    _release = Task.Run(() => ReleaseWatch(watch));
             }
+        }
+
+        /// <summary>Démarrage en cours ou libération WMI en cours ; terminée sinon.</summary>
+        internal Task PendingWork
+        {
+            get
+            {
+                lock (_lifecycleLock)
+                    return Task.WhenAll(_session?.Startup ?? Task.CompletedTask, _release);
+            }
+        }
+
+        private static void ReleaseWatch(IDisposable? watch)
+        {
+            try { watch?.Dispose(); }
+            catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Warn("RemovableDriveScan", "Arrêt de l'abonnement WMI", ex); }
+        }
+
+        private sealed class Session
+        {
+            public Task Startup { get; set; } = Task.CompletedTask;
+            public System.Threading.Timer? PollTimer { get; set; }
+            public IDisposable? VolumeWatch { get; set; }
+        }
+
+#if OPTISCAN_TEST_HOOKS
+        /// <summary>Tests seulement : remplace la liste des lettres montées (sans WMI).</summary>
+        internal Func<IReadOnlyList<string>>? MountedRootsForTests { get; set; }
+
+        /// <summary>Tests seulement : remplace la recherche des lecteurs amovibles (avec WMI).</summary>
+        internal Func<IReadOnlyList<string>>? ReadyRootsForTests { get; set; }
+
+        /// <summary>Tests seulement : remplace l'abonnement WMI aux volumes.</summary>
+        internal Func<IDisposable>? OpenVolumeWatchForTests { get; set; }
+#endif
+
+        private IReadOnlyList<string> MountedRoots()
+        {
+#if OPTISCAN_TEST_HOOKS
+            if (MountedRootsForTests is { } mounted)
+                return mounted();
+#endif
+            return RemovableDriveDiscovery.GetMountedRoots();
+        }
+
+        private IReadOnlyList<string> ReadyRoots()
+        {
+#if OPTISCAN_TEST_HOOKS
+            if (ReadyRootsForTests is { } ready)
+                return ready();
+#endif
+            return RemovableDriveDiscovery.GetReadyRemovableRoots();
         }
 
         public void Dispose()
@@ -100,29 +209,48 @@ namespace optiSCAN.Services
             _disposed = true;
         }
 
-        private void SeedKnownRemovableRoots()
-        {
-            var ready = RemovableDriveDiscovery.GetReadyRemovableRoots();
-            lock (_knownRoots)
-            {
-                foreach (var root in ready)
-                    _knownRoots.Add(root);
-            }
-        }
-
-        private void TryStartVolumeWatcher()
+        private IDisposable? TryOpenVolumeWatch()
         {
             try
             {
-                var query = new WqlEventQuery(
-                    "SELECT * FROM Win32_VolumeChangeEvent WHERE EventType = 2 OR EventType = 3");
-                _volumeWatcher = new ManagementEventWatcher(query);
-                _volumeWatcher.EventArrived += (_, e) => OnVolumeChange(e);
-                _volumeWatcher.Start();
+#if OPTISCAN_TEST_HOOKS
+                if (OpenVolumeWatchForTests is { } open)
+                    return open();
+#endif
+                return new VolumeWatch(OnVolumeChange);
             }
             catch (Exception ex) when (!ex.IsFatal())
             {
                 AppLogger.Warn("RemovableDriveScan", "WMI Win32_VolumeChangeEvent indisponible — repli sur polling.", ex);
+                return null;
+            }
+        }
+
+        /// <summary>Abonnement WMI démarré à la construction, arrêté et libéré par <see cref="Dispose"/>.</summary>
+        private sealed class VolumeWatch : IDisposable
+        {
+            private readonly ManagementEventWatcher _watcher;
+
+            public VolumeWatch(Action<EventArrivedEventArgs> onChange)
+            {
+                _watcher = new ManagementEventWatcher(new WqlEventQuery(
+                    "SELECT * FROM Win32_VolumeChangeEvent WHERE EventType = 2 OR EventType = 3"));
+                _watcher.EventArrived += (_, e) => onChange(e);
+                try
+                {
+                    _watcher.Start();
+                }
+                catch
+                {
+                    _watcher.Dispose();
+                    throw;
+                }
+            }
+
+            public void Dispose()
+            {
+                try { _watcher.Stop(); }
+                finally { _watcher.Dispose(); }
             }
         }
 
@@ -140,10 +268,7 @@ namespace optiSCAN.Services
                 {
                     var root = RemovableDriveDiscovery.NormalizeRootFromDriveName(driveName);
                     if (root != null)
-                    {
-                        lock (_knownRoots)
-                            _knownRoots.Remove(root);
-                    }
+                        ForgetRoot(root);
                     return;
                 }
 
@@ -153,6 +278,55 @@ namespace optiSCAN.Services
             catch (Exception ex) when (!ex.IsFatal())
             {
                 AppLogger.Warn("RemovableDriveScan", "OnVolumeChange", ex);
+            }
+        }
+
+        internal void ForgetRoot(string root)
+        {
+            lock (_knownRoots)
+            {
+                _knownRoots.Remove(root);
+                _removals++;
+            }
+        }
+
+        /// <summary>
+        /// Réclame les lecteurs qui viennent d'apparaître. Chacun n'est rendu qu'une fois. Une seule
+        /// recherche à la fois : quand WMI est lent, les passages suivants du minuteur sont ignorés
+        /// au lieu de bloquer un fil chacun.
+        /// </summary>
+        internal IReadOnlyList<string> ClaimNewRoots()
+        {
+            if (Interlocked.Exchange(ref _checkingDrives, 1) == 1)
+                return [];
+            try
+            {
+                int removals;
+                lock (_knownRoots)
+                    removals = _removals;
+
+                // WMI hors du verrou : un retrait signalé entre-temps n'attend pas cette recherche.
+                var ready = ReadyRoots();
+
+                lock (_knownRoots)
+                {
+                    // Lecteur retiré pendant la recherche : la liste est périmée et pourrait faire
+                    // passer une clé rebranchée pour déjà analysée. Le prochain passage recommence.
+                    if (removals != _removals)
+                        return [];
+
+                    // Le polling retire aussi les racines absentes : un retrait WMI manqué,
+                    // ou WMI indisponible, ne doit pas laisser la lettre « connue » pour toujours.
+                    // Une racine encore présente n'est réclamée qu'une fois, sous ce verrou.
+                    var claimed = RemovableDriveDiscovery.ReconcileKnownRoots(ready, _knownRoots).ToList();
+                    foreach (var root in claimed)
+                        _knownRoots.Add(root);
+                    return claimed;
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref _checkingDrives, 0);
             }
         }
 
@@ -171,18 +345,7 @@ namespace optiSCAN.Services
                 // Le minuteur (toutes les 4 s) et l'événement WMI arrivent sur des fils différents :
                 // un lecteur est « réclamé » sous verrou, une seule fois, avant son analyse.
                 // Sans verrou, le HashSet pouvait être corrompu et une clé analysée deux fois.
-                List<string> claimed;
-                lock (_knownRoots)
-                {
-                    // Le polling retire aussi les racines absentes : un retrait WMI manqué,
-                    // ou WMI indisponible, ne doit pas laisser la lettre « connue » pour toujours.
-                    // Une racine encore présente n'est réclamée qu'une fois, sous ce verrou.
-                    claimed = RemovableDriveDiscovery.ReconcileKnownRoots(
-                        RemovableDriveDiscovery.GetReadyRemovableRoots(),
-                        _knownRoots).ToList();
-                    foreach (var root in claimed)
-                        _knownRoots.Add(root);
-                }
+                var claimed = ClaimNewRoots();
 
                 foreach (var root in claimed)
                     await ScanRootIfEligibleAsync(root).ConfigureAwait(false);
@@ -425,6 +588,17 @@ namespace optiSCAN.Services
     internal static class RemovableDriveDiscovery
     {
         public const int QuickScanMaxFiles = 4000;
+        /// <summary>Lecteurs locaux montés, tous types confondus. Sans WMI, donc immédiat.</summary>
+        public static IReadOnlyList<string> GetMountedRoots()
+        {
+            var list = new List<string>();
+            foreach (var drive in DriveInfo.GetDrives())
+            {
+                if (drive.DriveType is DriveType.Removable or DriveType.Fixed && drive.IsReady)
+                    list.Add(drive.Name);
+            }
+            return list;
+        }
 
         public static IReadOnlyList<string> GetReadyRemovableRoots()
         {
