@@ -102,6 +102,34 @@ namespace optiSCAN.Services
             rules.EnableAutoUpdate(aggressive ? AggressiveYaraInterval : StandardYaraInterval);
         }
 
+        /// <summary>
+        /// Change le réglage de mise à jour automatique, puis règle les minuteries sur la valeur en
+        /// vigueur. Si le service refuse ou ne répond pas, le réglage précédent est rétabli et les
+        /// minuteries le suivent : un échec d'envoi ne doit jamais laisser les signatures vieillir.
+        /// </summary>
+        /// <param name="save">Enregistre les préférences.</param>
+        /// <param name="keepOrRollback">Envoie la politique ; appelle l'action reçue pour annuler, et rend faux, si elle n'est pas appliquée.</param>
+        /// <returns>Vrai si le nouveau réglage est gardé.</returns>
+        internal static bool ChangeAutoUpdate(
+            ISignatureAutoUpdateTarget freshclam,
+            ISignatureAutoUpdateTarget rules,
+            bool enabled,
+            IUserPreferencesAccessor preferences,
+            Action save,
+            Func<Action, bool> keepOrRollback)
+        {
+            var previous = preferences.Current.SignatureAutoUpdateEnabled;
+            preferences.Current.SignatureAutoUpdateEnabled = enabled;
+            save();
+            var kept = keepOrRollback(() =>
+            {
+                preferences.Current.SignatureAutoUpdateEnabled = previous;
+                save();
+            });
+            ApplyAutoUpdateTimers(freshclam, rules, preferences.Current.SignatureAutoUpdateEnabled, preferences);
+            return kept;
+        }
+
         public static void ScheduleStartupRefreshIfStale(FreshclamUpdater freshclam, YaraForgeUpdater rulesUpdater, IUserPreferencesAccessor preferences)
         {
             if (!preferences.Current.SignatureAutoUpdateEnabled)
