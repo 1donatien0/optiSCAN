@@ -232,17 +232,11 @@ namespace optiSCAN.Services
         /// <summary>Active ou coupe les timers freshclam / règles YARA.</summary>
         public void ApplySignatureAutoUpdate(bool enabled)
         {
-            var previous = _userPreferences.Current.SignatureAutoUpdateEnabled;
-            _userPreferences.Current.SignatureAutoUpdateEnabled = enabled;
-            NoteProtectionSave(_userPreferences.Current.Save(), "mise à jour des signatures");
-            if (!KeepPolicyOrRollback(() =>
-                {
-                    _userPreferences.Current.SignatureAutoUpdateEnabled = previous;
-                    NoteProtectionSave(_userPreferences.Current.Save(), "mise à jour des signatures");
-                }))
-                return;
-            SignatureUpdatePolicy.ApplyAutoUpdateTimers(FreshclamUpdater, RulesUpdater, enabled, _userPreferences);
-            RequestProtectionStateRefresh();
+            if (SignatureUpdatePolicy.ChangeAutoUpdate(
+                    FreshclamUpdater, RulesUpdater, enabled, _userPreferences,
+                    () => NoteProtectionSave(_userPreferences.Current.Save(), "mise à jour des signatures"),
+                    KeepPolicyOrRollback))
+                RequestProtectionStateRefresh();
         }
 
         /// <summary>Active ou arrête la surveillance des créations de processus.</summary>
