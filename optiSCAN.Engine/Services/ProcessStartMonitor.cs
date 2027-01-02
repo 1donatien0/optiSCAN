@@ -255,7 +255,7 @@ namespace optiSCAN.Services
                 {
                     _watcher.Start();
                 }
-                catch
+                catch (Exception ex) when (!ex.IsFatal())
                 {
                     _watcher.EventArrived -= handler;
                     _watcher.Dispose();
