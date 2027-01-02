@@ -31,6 +31,8 @@ public sealed class FreshclamConfinedUpdateTests : IDisposable
         Directory.CreateDirectory(_live);
         // Le fichier doit exister pour passer le contrôle « moteur absent » ; il n'est jamais lancé.
         File.WriteAllText(Path.Combine(_bin, "freshclam.exe"), "not an executable");
+        // Un jeton élevé (runner de CI) redirigerait la base hors du dossier de test.
+        FreshclamUpdater.DatabaseDirForTests = _live;
         FreshclamUpdater.TrustForTests = ProcessTrust.System;
         FreshclamUpdater.LoadIncomingForTests = _ => true;
     }
@@ -38,6 +40,7 @@ public sealed class FreshclamConfinedUpdateTests : IDisposable
     public void Dispose()
     {
         FreshclamUpdater.TrustForTests = null;
+        FreshclamUpdater.DatabaseDirForTests = null;
         FreshclamUpdater.StartFreshclamForTests = null;
         FreshclamUpdater.LoadIncomingForTests = null;
         foreach (var p in _spawned)

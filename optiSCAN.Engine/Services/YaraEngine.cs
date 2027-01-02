@@ -462,7 +462,10 @@ namespace optiSCAN.Services
                 var listFile = ScannerSandbox.NewWorkFile("optiscan_yara_", ".txt");
                 try
                 {
-                    await File.WriteAllLinesAsync(listFile, batch, new UTF8Encoding(false), ct).ConfigureAwait(false);
+                    // YARA 4.6.0 pour Windows lit cette liste en caractères larges : une liste UTF-8
+                    // n'ouvre aucun fichier (« could not open file ») et rend pourtant le code 0,
+                    // donc aucune correspondance et aucune erreur.
+                    await File.WriteAllLinesAsync(listFile, batch, new UnicodeEncoding(bigEndian: false, byteOrderMark: false), ct).ConfigureAwait(false);
                     if (HasCompiled)
                     {
                         await CollectAsync(matches, state, RunYaraScanRecursiveAsync(

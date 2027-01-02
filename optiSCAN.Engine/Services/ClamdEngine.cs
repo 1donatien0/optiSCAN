@@ -393,8 +393,22 @@ namespace optiSCAN.Services
             });
         }
 
+#if OPTISCAN_TEST_HOOKS
+        /// <summary>Tests seulement : remplace l'hôte clamd partagé par un tube choisi. Absent du binaire publié.</summary>
+        internal static Func<CancellationToken, Task<string?>>? PipeNameForTests { get; set; }
+#endif
+
         private async Task<string> RequirePipeAsync(CancellationToken ct)
         {
+#if OPTISCAN_TEST_HOOKS
+            if (PipeNameForTests is { } provider)
+            {
+                var forced = await provider(ct).ConfigureAwait(false);
+                if (string.IsNullOrEmpty(forced))
+                    throw new InvalidOperationException(LocalizationService.GetString("Clamd_NotReady"));
+                return forced;
+            }
+#endif
             var pipeName = await TryEnsureReadyAsync(ct).ConfigureAwait(false) ? ClamdHost.Shared.PipeName : null;
             if (string.IsNullOrEmpty(pipeName))
                 throw new InvalidOperationException(LocalizationService.GetString("Clamd_NotReady"));

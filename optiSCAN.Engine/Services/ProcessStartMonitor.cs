@@ -361,7 +361,8 @@ namespace optiSCAN.Services
 
         internal int InflightCount => _inflight.Count;
 
-        private async Task HandlePathAsync(string filePath, int processId)
+        // internal : les tests déclenchent le traitement d'un lancement sans passer par WMI.
+        internal async Task HandlePathAsync(string filePath, int processId)
         {
             if (_disposed)
                 return;
