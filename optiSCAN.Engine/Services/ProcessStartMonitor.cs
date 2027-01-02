@@ -28,14 +28,20 @@ namespace optiSCAN.Services
         private readonly SemaphoreSlim _scanSemaphore = new(2, 2);
         private readonly Func<bool> _isSuspended;
 
-        // Start, Stop et Dispose passent par ce verrou : deux appels concurrents ne peuvent ni créer
-        // deux abonnements WMI, ni en libérer un pendant qu'un autre le crée. Le gestionnaire
-        // d'événements ne le prend jamais, si bien qu'arrêter le watcher sous ce verrou (Stop attend
-        // la fin des rappels en cours) ne peut pas s'interbloquer.
+        // Start, Stop et Dispose notent seulement l'état voulu sous ce verrou, puis rendent la main :
+        // un abonnement WMI peut prendre plusieurs minutes quand le service WMI est lent, et
+        // l'interface appelle Start au démarrage. Aucun appel WMI n'a lieu sous le verrou.
+        // Un seul fil d'arrière-plan (_worker) crée et libère l'abonnement jusqu'à l'état voulu :
+        // il n'y a donc jamais deux abonnements, quel que soit l'ordre des appels.
         private readonly object _lifecycleLock = new();
-        private ManagementEventWatcher? _watcher;
-        private bool _enabled;
+        private Subscription? _subscription;
+        private Task? _worker;
+        private int _startRequest;
+        private volatile bool _wanted;
         private volatile bool _disposed;
+
+        /// <summary>Attente maximale de la libération WMI à la fermeture ; au-delà, le fil d'arrière-plan finit seul.</summary>
+        internal static readonly TimeSpan DisposeWait = TimeSpan.FromSeconds(2);
 
         public event EventHandler<ThreatInfo>? ThreatDetected;
 
@@ -64,23 +70,19 @@ namespace optiSCAN.Services
             _isSuspended = isSuspended ?? (() => false);
         }
 
+        /// <summary>
+        /// Demande la surveillance et rend la main sans attendre WMI. Sans effet si elle est déjà
+        /// demandée. Si WMI refuse l'abonnement, un prochain appel réessaie.
+        /// </summary>
         public void Start()
         {
             lock (_lifecycleLock)
             {
-                if (_enabled || _disposed)
+                if (_wanted || _disposed)
                     return;
-
-                // Win32_ProcessStartTrace : événement émis par le noyau à chaque création, sans
-                // interrogation, donc aussi pour un processus qui ne vit qu'une fraction de seconde
-                // (audit V3). Réservé aux administrateurs : disponible dans l'hôte SYSTEM et une
-                // interface élevée. Sinon, repli sur __InstanceCreationEvent, qui interroge la liste
-                // des processus chaque seconde et ne voit pas les processus plus courts.
-                if (TryStartWatcher(TraceQuery, "événements de démarrage du noyau")
-                    || TryStartWatcher(PollingQuery, "interrogation WMI chaque seconde ; processus courts non vus"))
-                {
-                    _enabled = true;
-                }
+                _wanted = true;
+                _startRequest++;
+                EnsureWorkerUnderLock();
             }
         }
 
@@ -90,83 +92,189 @@ namespace optiSCAN.Services
             "SELECT * FROM __InstanceCreationEvent WITHIN 1 WHERE TargetInstance ISA 'Win32_Process'";
 
         /// <summary>Vrai si l'abonnement sans interrogation (<see cref="TraceQuery"/>) est actif.</summary>
-        internal bool UsesStartTrace { get; private set; }
-
-        private bool TryStartWatcher(string wql, string description)
+        internal bool UsesStartTrace
         {
-            ManagementEventWatcher? watcher = null;
-            try
+            get
             {
-                watcher = new ManagementEventWatcher(new WqlEventQuery(wql));
-                watcher.EventArrived += SurProcessDemarre;
-                watcher.Start();
-                _watcher = watcher;
-                UsesStartTrace = string.Equals(wql, TraceQuery, StringComparison.Ordinal);
-                AppLogger.Info("ProcessStartMonitor", "Surveillance des processus activée (" + description + ")");
-                return true;
-            }
-            catch (Exception ex) when (!ex.IsFatal())
-            {
-                if (watcher != null)
-                {
-                    watcher.EventArrived -= SurProcessDemarre;
-                    try { watcher.Dispose(); }
-                    catch (Exception disposeEx) when (!disposeEx.IsFatal()) { AppLogger.Debug("ProcessStartMonitor", "Dispose : " + disposeEx.Message); }
-                }
-                AppLogger.Warn("ProcessStartMonitor", "Abonnement refusé (" + description + ")", ex);
-                return false;
+                lock (_lifecycleLock)
+                    return _wanted && _subscription is { } active
+                        && string.Equals(active.Query, TraceQuery, StringComparison.Ordinal);
             }
         }
 
+        /// <summary>
+        /// Arrête la surveillance et rend la main sans attendre WMI. Les événements reçus ensuite
+        /// sont ignorés ; un abonnement en cours de création est abandonné dès qu'il répond.
+        /// </summary>
         public void Stop()
         {
             lock (_lifecycleLock)
             {
-                if (!_enabled)
+                if (!_wanted)
                     return;
-                StopWatcherUnderLock();
-                _recentScans.Clear();
+                StopUnderLock();
             }
         }
 
-        /// <summary>Vrai si un abonnement WMI est actif.</summary>
-        internal bool IsRunning
+        private void StopUnderLock()
         {
-            get { lock (_lifecycleLock) return _enabled; }
+            _wanted = false;
+            _recentScans.Clear();
+            if (_subscription != null)
+            {
+                AppLogger.Info("ProcessStartMonitor", "Surveillance des processus désactivée");
+                EnsureWorkerUnderLock();
+            }
         }
 
-        /// <summary>Arrête et libère l'abonnement WMI. Appelé sous <see cref="_lifecycleLock"/>.</summary>
-        private void StopWatcherUnderLock()
+        /// <summary>Vrai si un abonnement WMI est actif et toujours voulu.</summary>
+        internal bool IsRunning
         {
-            var watcher = _watcher;
-            _watcher = null;
-            var wasEnabled = _enabled;
-            _enabled = false;
-            UsesStartTrace = false;
-            if (watcher != null)
+            get { lock (_lifecycleLock) return _wanted && _subscription != null; }
+        }
+
+        /// <summary>Travail WMI en cours, ou tâche terminée si l'état voulu est atteint.</summary>
+        internal Task PendingWork
+        {
+            get { lock (_lifecycleLock) return _worker ?? Task.CompletedTask; }
+        }
+
+        private void EnsureWorkerUnderLock()
+        {
+            // LongRunning : un fil dédié, pour ne pas occuper le pool pendant plusieurs minutes.
+            _worker ??= Task.Factory.StartNew(
+                ReconcileSubscription,
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach,
+                TaskScheduler.Default);
+        }
+
+        /// <summary>Crée ou libère l'abonnement jusqu'à ce qu'il corresponde à l'état voulu.</summary>
+        private void ReconcileSubscription()
+        {
+            while (true)
             {
-                watcher.EventArrived -= SurProcessDemarre;
+                Subscription? toRelease = null;
+                int request;
+                lock (_lifecycleLock)
+                {
+                    if (_wanted == (_subscription != null))
+                    {
+                        _worker = null;
+                        return;
+                    }
+
+                    request = _startRequest;
+                    if (!_wanted)
+                    {
+                        toRelease = _subscription;
+                        _subscription = null;
+                    }
+                }
+
+                if (toRelease != null)
+                {
+                    Release(toRelease);
+                    continue;
+                }
+
+                var created = Subscribe();
+                lock (_lifecycleLock)
+                {
+                    // Un arrêt demandé entre-temps est traité au tour suivant, qui libère l'abonnement.
+                    _subscription = created;
+                    if (created != null && _wanted)
+                        AppLogger.Info("ProcessStartMonitor", "Surveillance des processus activée (" + created.Description + ")");
+                    // Échec : on n'insiste pas, sauf si Stop puis Start ont été appelés pendant l'essai.
+                    else if (created == null && request == _startRequest)
+                        _wanted = false;
+                }
+            }
+        }
+
+        private Subscription? Subscribe()
+        {
+            // Win32_ProcessStartTrace : événement émis par le noyau à chaque création, sans
+            // interrogation, donc aussi pour un processus qui ne vit qu'une fraction de seconde
+            // (audit V3). Réservé aux administrateurs : disponible dans l'hôte SYSTEM et une
+            // interface élevée. Sinon, repli sur __InstanceCreationEvent, qui interroge la liste
+            // des processus chaque seconde et ne voit pas les processus plus courts.
+            var subscription = TrySubscribe(TraceQuery, "événements de démarrage du noyau");
+            if (subscription != null || !_wanted)
+                return subscription;
+            return TrySubscribe(PollingQuery, "interrogation WMI chaque seconde ; processus courts non vus");
+        }
+
+        private Subscription? TrySubscribe(string wql, string description)
+        {
+            try
+            {
+                return new Subscription(wql, description, OpenSubscription(wql));
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                AppLogger.Warn("ProcessStartMonitor", "Abonnement refusé (" + description + ")", ex);
+                return null;
+            }
+        }
+
+        private IDisposable OpenSubscription(string wql)
+        {
+#if OPTISCAN_TEST_HOOKS
+            if (SubscribeForTests is { } open)
+                return open(wql);
+#endif
+            return new WmiWatch(wql, SurProcessDemarre);
+        }
+
+#if OPTISCAN_TEST_HOOKS
+        /// <summary>Tests seulement : remplace l'abonnement WMI (requête reçue, abonnement à libérer rendu).</summary>
+        internal Func<string, IDisposable>? SubscribeForTests { get; set; }
+#endif
+
+        private static void Release(Subscription subscription)
+        {
+            try { subscription.Watch.Dispose(); }
+            catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Warn("ProcessStartMonitor", "Arrêt de l'abonnement WMI", ex); }
+        }
+
+        private sealed record Subscription(string Query, string Description, IDisposable Watch);
+
+        /// <summary>Abonnement WMI démarré à la construction, arrêté et libéré par <see cref="Dispose"/>.</summary>
+        private sealed class WmiWatch : IDisposable
+        {
+            private readonly ManagementEventWatcher _watcher;
+            private readonly EventArrivedEventHandler _handler;
+
+            public WmiWatch(string wql, EventArrivedEventHandler handler)
+            {
+                _handler = handler;
+                _watcher = new ManagementEventWatcher(new WqlEventQuery(wql));
+                _watcher.EventArrived += handler;
                 try
                 {
-                    watcher.Stop();
+                    _watcher.Start();
                 }
                 catch (Exception ex) when (!ex.IsFatal())
                 {
-                    AppLogger.Warn("ProcessStartMonitor", "Arrêt de l'abonnement WMI", ex);
-                }
-                finally
-                {
-                    try { watcher.Dispose(); }
-                    catch (Exception ex) when (!ex.IsFatal()) { AppLogger.Debug("ProcessStartMonitor", "Dispose : " + ex.Message); }
+                    _watcher.EventArrived -= handler;
+                    _watcher.Dispose();
+                    throw;
                 }
             }
-            if (wasEnabled)
-                AppLogger.Info("ProcessStartMonitor", "Surveillance des processus désactivée");
+
+            public void Dispose()
+            {
+                _watcher.EventArrived -= _handler;
+                try { _watcher.Stop(); }
+                finally { _watcher.Dispose(); }
+            }
         }
 
         private void SurProcessDemarre(object sender, EventArrivedEventArgs e)
         {
-            if (_isSuspended())
+            // Arrêt demandé : l'abonnement peut encore livrer des événements avant d'être libéré.
+            if (!_wanted || _isSuspended())
                 return;
 
             try
@@ -449,9 +557,13 @@ namespace optiSCAN.Services
                 if (_disposed)
                     return;
                 _disposed = true;
-                StopWatcherUnderLock();
-                _recentScans.Clear();
+                StopUnderLock();
             }
+
+            // WMI peut mettre des minutes à répondre : la fermeture ne l'attend pas au-delà de
+            // DisposeWait. Le fil d'arrière-plan libère l'abonnement dès que WMI répond.
+            if (!PendingWork.Wait(DisposeWait))
+                AppLogger.Warn("ProcessStartMonitor", "Arrêt : WMI n'a pas encore répondu, abonnement libéré en arrière-plan");
 
             // Hors du verrou : les tâches en attente abandonnent, celles qui scannent vont jusqu'au
             // bout et libèrent leur place ; le sémaphore n'est libéré qu'une fois toutes terminées.
